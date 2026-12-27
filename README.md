@@ -1,9 +1,18 @@
 # Dr Driving Restyled
 
-A redesigned 3D web version of the classic *Dr. Driving* game, inspired by and forked from the PC port originally created by [krishnassh](https://github.com).
+A redesigned 3D web version of the classic *Dr. Driving* game, inspired by and forked from the PC port originally created by [krishnassh](https://github.com/krishnassh).
 
-<img width="1920" height="1080" alt="2026-11-08_08-18-56" src="public/assets/aistudio/intro_a06abd57.png" />
-<img width="1920" height="1080" alt="2026-11-08_08-17-32" src="public/Screenshot_2026-12-27_18-35-54.png" />
+<table>
+  <tr>
+    <td width="50%"><img src="public/assets/aistudio/intro_a06abd57.png" alt="Intro Screen" width="480" height="270" /></td>
+    <td width="50%"><img src="public/Screenshot_2026-12-27_18-35-54.png" alt="Gameplay 1" width="480" height="270" /></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="public/Screenshot_2026-12-28_01-48-02.png" alt="Gameplay 2" width="480" height="270" /></td>
+    <td width="50%"><img src="public/Screenshot_2026-12-28_01-51-58.png" alt="Gameplay 3" width="480" height="270" /></td>
+  </tr>
+</table>
+
 
 ## Key Modifications & Features
 
@@ -12,7 +21,8 @@ A redesigned 3D web version of the classic *Dr. Driving* game, inspired by and f
 3. **6 Custom 3D Cars:** Choose from six different 3D vehicles with custom paint/color options.
 4. **Open-World Mode:** Explore freely in an open-world driving environment alongside classic driving challenges.
 5. **Physics-Based Car Rigging:** Features realistic suspension and wheel rigging physics for responsive vehicle handling.
-6. **smoke effects** Added Smoke and exhaust gas effects to the cars. **(Accessible via settings)**
+6. **Smoke Effects:** Added smoke and exhaust gas effects to the cars. **(Accessible via settings)**
+
 ## Tech Stack
 
 - **3D Rendering:** Three.js
