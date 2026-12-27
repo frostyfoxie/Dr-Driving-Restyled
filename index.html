@@ -111,10 +111,63 @@
       opacity: 0;
       pointer-events: none;
     }
+
+    /* Fullscreen Button Styling */
+    .drd-fs-btn {
+      position: fixed;
+      top: 14px;
+      right: 14px;
+      z-index: 9999;
+      width: 32px;
+      height: 32px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(0, 0, 0, 0.52);
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      border-radius: 2px;
+      color: #ffffff;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .drd-fs-btn:hover {
+      background: rgba(58, 58, 58, 0.9);
+      border-color: #ffffff;
+    }
+    .drd-fs-btn svg {
+      width: 16px;
+      height: 16px;
+      fill: currentColor;
+    }
   </style>
 </head>
 <body>
   <div id="root"></div>
+
+  <!-- Fullscreen Button (Hides when active) -->
+  <button id="drd-fs-btn" class="drd-fs-btn" title="Fullscreen" aria-label="Fullscreen">
+    <svg viewBox="0 0 24 24">
+      <path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/>
+    </svg>
+  </button>
+
+  <script>
+    const fsBtn = document.getElementById('drd-fs-btn');
+
+    fsBtn.addEventListener('click', () => {
+      document.documentElement.requestFullscreen().catch((err) => {
+        console.warn('Fullscreen request failed:', err);
+      });
+      fsBtn.blur();
+    });
+
+    // Hide button in fullscreen; show it again if user exits via ESC
+    document.addEventListener('fullscreenchange', () => {
+      fsBtn.style.display = document.fullscreenElement ? 'none' : 'inline-flex';
+    });
+  </script>
+
   <script type="module" src="/src/main.tsx"></script>
 </body>
 </html>
