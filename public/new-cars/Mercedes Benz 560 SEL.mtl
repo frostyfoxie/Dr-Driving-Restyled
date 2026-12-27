@@ -1,0 +1,292 @@
+# Blender MTL File: 'Mercedes Benz 560 SEL.blend'
+# Material Count: 27
+
+newmtl Covers
+Ns 0.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.000000 1.000000 1.000000
+Ks 1.000000 1.000000 1.000000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd C:\\Users\\Sami_Chakkour\\Desktop\\MyProject\\Low-Poly_Pack-Cars\\admiral\\Textures\\Cover_df.png
+
+newmtl Glass
+Ns 250.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.000000
+d 1.000000
+illum 2
+
+newmtl Lights
+Ns 562.500000
+Ka 1.000000 1.000000 1.000000
+Kd 1.000000 1.000000 1.000000
+Ks 0.200000 0.200000 0.200000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd C:\\Users\\Sami_Chakkour\\Desktop\\MyProject\\Low-Poly_Pack-Cars\\admiral\\Textures\\Lights_df.png
+
+newmtl Lights_Body
+Ns 562.500000
+Ka 1.000000 1.000000 1.000000
+Kd 1.000000 1.000000 1.000000
+Ks 0.300000 0.300000 0.300000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd C:\\Users\\Sami_Chakkour\\Desktop\\MyProject\\Low-Poly_Pack-Cars\\admiral\\Textures\\Lights_df.png
+
+newmtl Mirror
+Ns 0.000000
+Ka 1.000000 1.000000 1.000000
+Kd 1.000000 1.000000 1.000000
+Ks 1.000000 1.000000 1.000000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd C:\\Users\\Sami_Chakkour\\Desktop\\MyProject\\Low-Poly_Pack-Cars\\admiral\\Textures\\mirrors.png
+
+newmtl Object267.3
+Ns 0.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.721569 1.000000 0.000000
+Ks 1.000000 1.000000 1.000000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd C:\\Users\\Sami_Chakkour\\Desktop\\MyProject\\Low-Poly_Pack-Cars\\admiral\\vehiclelights.PNG
+map_d C:\\Users\\Sami_Chakkour\\Desktop\\MyProject\\Low-Poly_Pack-Cars\\admiral\\vehiclelights.PNG
+
+newmtl Plate.001
+Ns 0.000000
+Ka 1.000000 1.000000 1.000000
+Kd 1.000000 1.000000 1.000000
+Ks 1.000000 1.000000 1.000000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+
+newmtl Rim
+Ns 562.500000
+Ka 1.000000 1.000000 1.000000
+Kd 0.721569 0.721569 0.721569
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 3
+
+newmtl Tire_0
+Ns 0.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.600000 0.600000 0.600000
+Ks 0.300000 0.300000 0.300000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd C:\\Users\\Sami_Chakkour\\Desktop\\MyProject\\Low-Poly_Pack-Cars\\admiral\\Textures\\Tire0_df.png
+
+newmtl Tire_1
+Ns 0.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.600000 0.600000 0.600000
+Ks 0.166591 0.166591 0.166591
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd C:\\Users\\Sami_Chakkour\\Desktop\\MyProject\\Low-Poly_Pack-Cars\\admiral\\Textures\\Tire1_df.png
+
+newmtl chassis.0
+Ns 639.999995
+Ka 1.000000 1.000000 1.000000
+Kd 0.400000 0.400000 0.400000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 3
+
+newmtl chassis.1
+Ns 0.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.600000 0.600000 0.600000
+Ks 1.000000 1.000000 1.000000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd C:\\Users\\Sami_Chakkour\\Desktop\\MyProject\\Low-Poly_Pack-Cars\\admiral\\Textures\\Chassis_df.png
+
+newmtl chassis.10
+Ns 0.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.600000 0.600000 0.600000
+Ks 1.000000 1.000000 1.000000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd C:\\Users\\Sami_Chakkour\\Desktop\\MyProject\\Low-Poly_Pack-Cars\\admiral\\Textures\\Interior1_df.png
+
+newmtl chassis.11
+Ns 0.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.000000 1.000000 1.000000
+Ks 1.000000 1.000000 1.000000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd C:\\Users\\Sami_Chakkour\\Desktop\\MyProject\\Low-Poly_Pack-Cars\\admiral\\Textures\\Plastic0_df.png
+
+newmtl chassis.12
+Ns 0.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.000000 1.000000 1.000000
+Ks 1.000000 1.000000 1.000000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd C:\\Users\\Sami_Chakkour\\Desktop\\MyProject\\Low-Poly_Pack-Cars\\admiral\\Textures\\Velvet1_df.png
+
+newmtl chassis.13
+Ns 0.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.000000 1.000000 1.000000
+Ks 1.000000 1.000000 1.000000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd C:\\Users\\Sami_Chakkour\\Desktop\\MyProject\\Low-Poly_Pack-Cars\\admiral\\Textures\\Velvet_df.png
+
+newmtl chassis.14
+Ns 0.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 1.000000 1.000000 1.000000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd C:\\Users\\Sami_Chakkour\\Desktop\\MyProject\\Low-Poly_Pack-Cars\\admiral\\Textures\\Engine1_df.png
+
+newmtl chassis.21
+Ns 0.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.600000 0.600000 0.600000
+Ks 0.300000 0.300000 0.300000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd C:\\Users\\Sami_Chakkour\\Desktop\\MyProject\\Low-Poly_Pack-Cars\\admiral\\Textures\\Leather1_df.png
+
+newmtl chassis.3
+Ns 0.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.014071 0.014071 0.014071
+Ks 1.000000 1.000000 1.000000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+
+newmtl chassis.4
+Ns 0.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.156863 0.156863 0.156863
+Ks 1.000000 1.000000 1.000000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+
+newmtl chassis.5
+Ns 0.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.600000 0.600000 0.600000
+Ks 1.000000 1.000000 1.000000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd C:\\Users\\Sami_Chakkour\\Desktop\\MyProject\\Low-Poly_Pack-Cars\\admiral\\Textures\\Engine_df.png
+
+newmtl chassis.7
+Ns 0.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.000000 1.000000 1.000000
+Ks 1.000000 1.000000 1.000000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd C:\\Users\\Sami_Chakkour\\Desktop\\MyProject\\Low-Poly_Pack-Cars\\admiral\\Textures\\Leather0_df.png
+
+newmtl chassis.8
+Ns 0.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.000000 1.000000 1.000000
+Ks 1.000000 1.000000 1.000000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd C:\\Users\\Sami_Chakkour\\Desktop\\MyProject\\Low-Poly_Pack-Cars\\admiral\\Textures\\Velvet_df.png
+
+newmtl chassis.9
+Ns 639.999995
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.300000 0.300000 0.300000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd C:\\Users\\Sami_Chakkour\\Desktop\\MyProject\\Low-Poly_Pack-Cars\\admiral\\Textures\\Interior0_df.png
+
+newmtl primary
+Ns 250.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.023153 0.023153 0.023153
+Ks 1.000000 1.000000 1.000000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 3
+
+newmtl primary_2
+Ns 0.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.235294 1.000000 0.000000
+Ks 1.000000 1.000000 1.000000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd C:\\Users\\Sami_Chakkour\\Desktop\\MyProject\\Low-Poly_Pack-Cars\\admiral\\kapo_df.png
+
+newmtl secondary
+Ns 250.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.031896 0.031896 0.031896
+Ks 1.000000 1.000000 1.000000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 3

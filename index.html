@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>Dr. Driving Restyled</title>
+  <meta name="description" content="Dr. Driving Restyled for PC and the web: drive, park, drift and complete missions right in your browser." />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Dr. Driving Restyled" />
+  <meta property="og:title" content="Dr. Driving Restyled" />
+  <meta property="og:description" content="Play Dr. Driving Restyled right in your browser: drive, park, drift and complete missions." />
+  <link rel="preload" as="image" href="/assets/aistudio/intro_a06abd57.png" />
+  <style>
+    @font-face {
+      font-family: 'RobotoLocal';
+      src: url('/assets/fonts/Roboto-Regular.ttf') format('truetype');
+      font-weight: 400;
+      font-style: normal;
+      font-display: swap;
+    }
+    html, body, #root {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #000;
+      overflow: hidden;
+      overscroll-behavior: none;
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-touch-callout: none;
+      -webkit-tap-highlight-color: transparent;
+      font-family: 'RobotoLocal', 'Roboto', system-ui, -apple-system, sans-serif;
+    }
+    canvas {
+      display: block;
+      outline: none;
+      touch-action: none;
+    }
+    .drd-app {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: #000;
+    }
+    .drd-canvas {
+      position: absolute;
+      inset: 0;
+    }
+    .drd-paint-bar {
+      position: fixed;
+      bottom: 14px;
+      left: 50%;
+      z-index: 10;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px;
+      background: rgba(0, 0, 0, 0.52);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 2px;
+      user-select: none;
+    }
+    .drd-paint-swatch {
+      position: relative;
+      width: 26px;
+      height: 26px;
+      padding: 0;
+      border-radius: 2px;
+      border: 1px solid rgba(255, 255, 255, 0.30);
+      cursor: pointer;
+      box-sizing: border-box;
+    }
+    .drd-paint-swatch:hover {
+      border-color: rgba(255, 255, 255, 0.85);
+    }
+    .drd-paint-swatch.is-active {
+      border: 2px solid #ffffff;
+      outline: 1px solid rgba(0, 0, 0, 0.8);
+    }
+    .drd-paint-reset {
+      width: 26px;
+      height: 26px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 2px;
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      background: rgba(34, 34, 34, 0.85);
+      color: #e8e8e8;
+      font-size: 14px;
+      line-height: 1;
+      cursor: pointer;
+      box-sizing: border-box;
+    }
+    .drd-paint-reset:hover {
+      border-color: #ffffff;
+      background: rgba(58, 58, 58, 0.9);
+    }
+    .drd-paint-input {
+      position: absolute;
+      right: 0;
+      bottom: 0;
+      width: 0;
+      height: 0;
+      opacity: 0;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="/src/main.tsx"></script>
+</body>
+</html>
