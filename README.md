@@ -12,7 +12,7 @@ A redesigned 3D web version of the classic *Dr. Driving* game, inspired by and f
 3. **6 Custom 3D Cars:** Choose from six different 3D vehicles with custom paint/color options.
 4. **Open-World Mode:** Explore freely in an open-world driving environment alongside classic driving challenges.
 5. **Physics-Based Car Rigging:** Features realistic suspension and wheel rigging physics for responsive vehicle handling.
-
+6. **smoke effects** Added Smoke and exhaust gas effects to the cars. **(Accessible via settings)**
 ## Tech Stack
 
 - **3D Rendering:** Three.js
