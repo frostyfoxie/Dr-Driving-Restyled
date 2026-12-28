@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { getCar } from '../core/cars';
+import { getCar, PLAYER_CARS } from '../core/cars';
 import { Mission } from '../core/mission';
 import {
   interpolatePlayerPose,
@@ -40,7 +40,7 @@ const _projScreenMatrix = new THREE.Matrix4();
 const _carSphere = new THREE.Sphere(new THREE.Vector3(), 4.8);
 const _tileSphere = new THREE.Sphere(new THREE.Vector3(), 106);
 const _tileGroundSphere = new THREE.Sphere(new THREE.Vector3(), 100);
-const COCKPIT_EYE_LIFT = [0.06, 0.08, 0.05, 0.04, 0.08, 0.08, 0.08];
+const COCKPIT_EYE_LIFT = [0.06, 0.08, 0.05, 0.04, 0.08, 0.08, 0.08, 0.04, 0.06];
 const SHADOW_TEXEL = (44 * 2) / 2048;
 const TILE_SHADOW_REACH = 44 + 72;
 
@@ -534,7 +534,7 @@ export class SceneRenderer {
   }
 
   applyCarColors(colors: readonly string[]): void {
-    for (let i = 0; i < 7; i++) {
+    for (let i = 0; i < PLAYER_CARS; i++) {
       this.setCarColor(i, colors[i] || null);
     }
   }

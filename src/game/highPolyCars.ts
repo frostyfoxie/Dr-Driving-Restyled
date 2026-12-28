@@ -3,8 +3,9 @@ import { attachCarReflectShader, CarReflectUniforms, createCarReflectUniforms } 
 import { loadOptionalText } from './assetLoader';
 import { createCarGroundLightRig, getSharedCarLightAssets } from './carLights';
 import type { CarRigVisualState } from './carRigPhysics';
+import { buildBrabus6x6WheelSet } from './proceduralWheels';
 
-export const HIGH_POLY_CAR_COUNT = 5; // indices 2..6 in CAR_TABLE
+export const HIGH_POLY_CAR_COUNT = 7; // indices 2..8 in CAR_TABLE
 
 export interface CarLightState {
   braking: boolean;
@@ -46,7 +47,10 @@ export interface HighPolyCarAssets {
 type BucketId =
   | 'paint'
   | 'secondary'
+  | 'carbon'
+  | 'glossBlack'
   | 'glass'
+  | 'clearGlass'
   | 'chrome'
   | 'darkTrim'
   | 'leather'
@@ -55,11 +59,13 @@ type BucketId =
   | 'signalLightR'
   | 'taillightL'
   | 'taillightR'
+  | 'brakeLamp'
   | 'brake'
   | 'tire'
   | 'rim'
   | 'wheelChrome'
   | 'wheelBrake'
+  | 'caliper'
   | 'skip';
 
 interface RawBuf {
@@ -215,6 +221,8 @@ interface SharedCarTextures {
   paintFlakeBumpTex: THREE.Texture;
   paintRoughTex: THREE.Texture;
   paintBaseTex: THREE.Texture;
+  carbonColorTex: THREE.Texture;
+  carbonBumpTex: THREE.Texture;
   leatherBumpTex: THREE.Texture;
   darkTrimBumpTex: THREE.Texture;
   brushedMetalBumpTex: THREE.Texture;
@@ -344,6 +352,55 @@ function buildBrushedMetalBumpTexture(): THREE.Texture {
   const tex = makeTexture(c, false, true);
   tex.repeat.set(3, 3);
   return tex;
+}
+
+function buildCarbonFiberTextures(): { colorTex: THREE.Texture; bumpTex: THREE.Texture } {
+  const S = 128;
+  const colC = document.createElement('canvas');
+  colC.width = S;
+  colC.height = S;
+  const cCtx = colC.getContext('2d')!;
+  const cImg = cCtx.createImageData(S, S);
+
+  const bmpC = document.createElement('canvas');
+  bmpC.width = S;
+  bmpC.height = S;
+  const bCtx = bmpC.getContext('2d')!;
+  const bImg = bCtx.createImageData(S, S);
+
+  // 2x2 diagonal twill carbon fiber weave
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const idx = (y * S + x) * 4;
+      const cellX = Math.floor(x / 4);
+      const cellY = Math.floor(y / 4);
+      const phase = (cellX + cellY) & 3;
+      const warp = phase < 2;
+      const u = (x % 4) / 3;
+      const v = (y % 4) / 3;
+      const crown = warp ? Math.sin(u * Math.PI) : Math.sin(v * Math.PI);
+      const shade = warp ? 20 + crown * 28 : 13 + crown * 18;
+      const bump = Math.round(92 + crown * 96 + (warp ? 16 : -12));
+
+      cImg.data[idx] = shade;
+      cImg.data[idx + 1] = shade + 1;
+      cImg.data[idx + 2] = shade + 3;
+      cImg.data[idx + 3] = 255;
+
+      bImg.data[idx] = bump;
+      bImg.data[idx + 1] = bump;
+      bImg.data[idx + 2] = bump;
+      bImg.data[idx + 3] = 255;
+    }
+  }
+  cCtx.putImageData(cImg, 0, 0);
+  bCtx.putImageData(bImg, 0, 0);
+
+  const colorTex = makeTexture(colC, true, true);
+  const bumpTex = makeTexture(bmpC, false, true);
+  colorTex.repeat.set(16, 16);
+  bumpTex.repeat.set(16, 16);
+  return { colorTex, bumpTex };
 }
 
 function buildGlowSpriteTexture(coreColor: string, midColor: string, edgeColor: string): THREE.Texture {
@@ -584,6 +641,15 @@ function buildCobraPaintTextures(): { colorTex: THREE.Texture; maskTex: THREE.Te
 // Generic High-Poly OBJ Parser with Auto-Smooth Normals, Box UVs & Light Splitting
 // ---------------------------------------------------------------------------
 
+interface SpatialWheelCorner {
+  name: string;
+  xMin: number;
+  xMax: number;
+  zMin: number;
+  zMax: number;
+  steerable?: boolean;
+}
+
 interface CarParseConfig {
   url: string;
   scale: number;
@@ -591,6 +657,21 @@ interface CarParseConfig {
   minY: number;
   centerZ: number;
   wheelObjects: readonly string[];
+  /** Split merged KeyShot wheel groups spatially by wheel corner bounds. */
+  spatialWheels?: {
+    corners: readonly SpatialWheelCorner[];
+    isCenterRef: (obj: string, mtl: string) => boolean;
+    mapWheelFace: (
+      obj: string,
+      mtl: string,
+      avgX: number,
+      avgY: number,
+      avgZ: number,
+      center: [number, number, number]
+    ) => 'tire' | 'rim' | 'wheelChrome' | 'wheelBrake' | 'caliper' | null;
+  };
+  /** Optional procedurally built wheel rigs (e.g. Brabus 6x6 when OBJ has no wheels). */
+  proceduralWheels?: ParsedWheelData[];
   /** Compute smooth averaged vertex normals when OBJ lacks `vn` lines (STL exports). */
   smoothAutoNormals?: boolean;
   /** Center UV around world X for procedural twin racing stripes (Shelby Cobra). */
@@ -609,12 +690,13 @@ interface CarParseConfig {
 
 interface ParsedWheelData {
   pivot: [number, number, number];
-  buckets: Partial<Record<'tire' | 'rim' | 'wheelChrome' | 'wheelBrake', THREE.BufferGeometry>>;
+  steerable?: boolean;
+  buckets: Partial<Record<'tire' | 'rim' | 'wheelChrome' | 'wheelBrake' | 'caliper', THREE.BufferGeometry>>;
 }
 
 interface ParsedCarGeometry {
   bodyBuckets: Partial<
-    Record<Exclude<BucketId, 'tire' | 'rim' | 'wheelChrome' | 'wheelBrake' | 'skip'>, THREE.BufferGeometry>
+    Record<Exclude<BucketId, 'tire' | 'rim' | 'wheelChrome' | 'wheelBrake' | 'caliper' | 'skip'>, THREE.BufferGeometry>
   >;
   lightAnchors: {
     tailL: [number, number, number] | null;
@@ -638,6 +720,23 @@ function parseHighPolyObj(text: string, cfg: CarParseConfig): ParsedCarGeometry 
   const faces: RawFace[] = [];
   const wheelSet = new Set<string>(cfg.wheelObjects);
   const wheelBounds: Record<string, { min: [number, number, number]; max: [number, number, number] }> = {};
+  const corners = cfg.spatialWheels?.corners ?? [];
+  const allWheelNames = [...cfg.wheelObjects, ...corners.map((c) => c.name)];
+
+  const updateWheelBound = (name: string, pt: [number, number, number]) => {
+    let b = wheelBounds[name];
+    if (!b) {
+      b = { min: [pt[0], pt[1], pt[2]], max: [pt[0], pt[1], pt[2]] };
+      wheelBounds[name] = b;
+    } else {
+      if (pt[0] < b.min[0]) b.min[0] = pt[0];
+      if (pt[1] < b.min[1]) b.min[1] = pt[1];
+      if (pt[2] < b.min[2]) b.min[2] = pt[2];
+      if (pt[0] > b.max[0]) b.max[0] = pt[0];
+      if (pt[1] > b.max[1]) b.max[1] = pt[1];
+      if (pt[2] > b.max[2]) b.max[2] = pt[2];
+    }
+  };
 
   let curObj = 'Body';
   let curMtl = 'Body_Paint';
@@ -655,14 +754,19 @@ function parseHighPolyObj(text: string, cfg: CarParseConfig): ParsedCarGeometry 
     } else if (head === 'vn') {
       vn.push([parseFloat(p[1]), parseFloat(p[2]), parseFloat(p[3])]);
     } else if (head === 'o' || head === 'g') {
-      curObj = p[1] || 'Body';
+      curObj = p.slice(1).join(' ') || 'Body';
     } else if (head === 'usemtl') {
-      curMtl = p[1] || 'Body_Paint';
+      curMtl = p.slice(1).join(' ') || 'Body_Paint';
     } else if (head === 'f') {
       const n = p.length - 1;
       if (n < 3) continue;
       const verts: [number, number, number][] = [];
       const isWheel = wheelSet.has(curObj);
+      const isSpatialRef = Boolean(cfg.spatialWheels?.isCenterRef(curObj, curMtl));
+      let sx = 0;
+      let sy = 0;
+      let sz = 0;
+      let pc = 0;
       for (let k = 1; k <= n; k++) {
         const sub = p[k].split('/');
         const vi = parseIndex(sub[0], v.length);
@@ -670,21 +774,27 @@ function parseHighPolyObj(text: string, cfg: CarParseConfig): ParsedCarGeometry 
         const ni = sub[2] ? parseIndex(sub[2], vn.length) : -1;
         verts.push([vi, ti, ni]);
 
-        if (isWheel) {
-          const pt = v[vi];
-          if (pt) {
-            let b = wheelBounds[curObj];
-            if (!b) {
-              b = { min: [pt[0], pt[1], pt[2]], max: [pt[0], pt[1], pt[2]] };
-              wheelBounds[curObj] = b;
-            } else {
-              if (pt[0] < b.min[0]) b.min[0] = pt[0];
-              if (pt[1] < b.min[1]) b.min[1] = pt[1];
-              if (pt[2] < b.min[2]) b.min[2] = pt[2];
-              if (pt[0] > b.max[0]) b.max[0] = pt[0];
-              if (pt[1] > b.max[1]) b.max[1] = pt[1];
-              if (pt[2] > b.max[2]) b.max[2] = pt[2];
+        const pt = v[vi];
+        if (pt) {
+          if (isWheel) updateWheelBound(curObj, pt);
+          if (isSpatialRef) {
+            sx += pt[0];
+            sy += pt[1];
+            sz += pt[2];
+            pc++;
+          }
+        }
+      }
+      if (isSpatialRef && pc > 0) {
+        const ax = sx / pc;
+        const az = sz / pc;
+        for (const c of corners) {
+          if (ax >= c.xMin && ax <= c.xMax && az >= c.zMin && az <= c.zMax) {
+            for (const vtItem of verts) {
+              const pt = v[vtItem[0]];
+              if (pt) updateWheelBound(c.name, pt);
             }
+            break;
           }
         }
       }
@@ -736,7 +846,7 @@ function parseHighPolyObj(text: string, cfg: CarParseConfig): ParsedCarGeometry 
 
   const wheelCenterRaw: Record<string, [number, number, number]> = {};
   const wheelMaxRadius: Record<string, number> = {};
-  for (const wn of cfg.wheelObjects) {
+  for (const wn of allWheelNames) {
     const b = wheelBounds[wn];
     if (b) {
       wheelCenterRaw[wn] = [
@@ -752,10 +862,11 @@ function parseHighPolyObj(text: string, cfg: CarParseConfig): ParsedCarGeometry 
     }
   }
 
-  type BodyBucketKey = Exclude<BucketId, 'tire' | 'rim' | 'wheelChrome' | 'wheelBrake' | 'skip'>;
+  type WheelBucketKey = 'tire' | 'rim' | 'wheelChrome' | 'wheelBrake' | 'caliper';
+  type BodyBucketKey = Exclude<BucketId, WheelBucketKey | 'skip'>;
   const bodyBufs: Partial<Record<BodyBucketKey, RawBuf>> = {};
-  const wheelBufs: Record<string, Partial<Record<'tire' | 'rim' | 'wheelChrome' | 'wheelBrake', RawBuf>>> = {};
-  for (const wn of cfg.wheelObjects) {
+  const wheelBufs: Record<string, Partial<Record<WheelBucketKey, RawBuf>>> = {};
+  for (const wn of allWheelNames) {
     wheelBufs[wn] = {};
   }
 
@@ -767,7 +878,6 @@ function parseHighPolyObj(text: string, cfg: CarParseConfig): ParsedCarGeometry 
 
   for (let fi = 0; fi < faces.length; fi++) {
     const f = faces[fi];
-    const isWheel = wheelSet.has(f.obj);
     const p0 = v[f.verts[0][0]] || [0, 0, 0];
     const p1 = v[f.verts[1][0]] || [0, 0, 0];
     const p2 = v[f.verts[2][0]] || [0, 0, 0];
@@ -775,7 +885,25 @@ function parseHighPolyObj(text: string, cfg: CarParseConfig): ParsedCarGeometry 
     const avgY = (p0[1] + p1[1] + p2[1]) / 3;
     const avgZ = (p0[2] + p1[2] + p2[2]) / 3;
 
-    const bucket = cfg.mapFaceBucket(f.obj, f.mtl, avgX, avgY, avgZ, isWheel);
+    let wheelTarget: string | null = wheelSet.has(f.obj) ? f.obj : null;
+    let spatialBucket: WheelBucketKey | null = null;
+    if (!wheelTarget && cfg.spatialWheels) {
+      for (const c of corners) {
+        if (avgX >= c.xMin && avgX <= c.xMax && avgZ >= c.zMin && avgZ <= c.zMax) {
+          const ctr = wheelCenterRaw[c.name];
+          if (ctr) {
+            spatialBucket = cfg.spatialWheels.mapWheelFace(f.obj, f.mtl, avgX, avgY, avgZ, ctr);
+            if (spatialBucket) {
+              wheelTarget = c.name;
+            }
+          }
+          break;
+        }
+      }
+    }
+
+    const isWheel = wheelTarget !== null;
+    const bucket = spatialBucket ?? cfg.mapFaceBucket(f.obj, f.mtl, avgX, avgY, avgZ, isWheel);
     if (bucket === 'skip') continue;
 
     const ax = p1[0] - p0[0];
@@ -796,16 +924,18 @@ function parseHighPolyObj(text: string, cfg: CarParseConfig): ParsedCarGeometry 
     let wc: [number, number, number] | null = null;
     let wMaxR = 0.33;
 
-    if (isWheel) {
-      wc = wheelCenterRaw[f.obj] ?? [0, 0, 0];
-      wMaxR = wheelMaxRadius[f.obj] ?? 0.33;
-      const wb =
-        bucket === 'rim' || bucket === 'wheelChrome' || bucket === 'wheelBrake' ? bucket : 'tire';
-      const wMap = wheelBufs[f.obj];
+    if (wheelTarget) {
+      wc = wheelCenterRaw[wheelTarget] ?? [0, 0, 0];
+      wMaxR = wheelMaxRadius[wheelTarget] ?? 0.33;
+      const wb: WheelBucketKey =
+        bucket === 'rim' || bucket === 'wheelChrome' || bucket === 'wheelBrake' || bucket === 'caliper'
+          ? bucket
+          : 'tire';
+      const wMap = wheelBufs[wheelTarget];
       dst = wMap[wb] ?? (wMap[wb] = makeBuf());
     } else {
       const bb = (
-        bucket === 'tire' || bucket === 'rim' || bucket === 'wheelChrome' || bucket === 'wheelBrake'
+        bucket === 'tire' || bucket === 'rim' || bucket === 'wheelChrome' || bucket === 'wheelBrake' || bucket === 'caliper'
           ? 'darkTrim'
           : bucket
       ) as BodyBucketKey;
@@ -870,6 +1000,8 @@ function parseHighPolyObj(text: string, cfg: CarParseConfig): ParsedCarGeometry 
         } else if (
           (cfg.boxUvPaint && bucket === 'paint') ||
           bucket === 'secondary' ||
+          bucket === 'carbon' ||
+          bucket === 'glossBlack' ||
           bucket === 'darkTrim' ||
           bucket === 'leather' ||
           bucket === 'chrome'
@@ -914,7 +1046,9 @@ function parseHighPolyObj(text: string, cfg: CarParseConfig): ParsedCarGeometry 
   };
 
   const wheels: ParsedWheelData[] = [];
-  for (const wn of cfg.wheelObjects) {
+  const cornerSteerMap = new Map<string, boolean | undefined>();
+  for (const c of corners) cornerSteerMap.set(c.name, c.steerable);
+  for (const wn of allWheelNames) {
     const wc = wheelCenterRaw[wn];
     const wMap = wheelBufs[wn];
     if (!wc || !wMap) continue;
@@ -930,9 +1064,13 @@ function parseHighPolyObj(text: string, cfg: CarParseConfig): ParsedCarGeometry 
     if (hasGeo) {
       wheels.push({
         pivot: toWorld(wc),
+        steerable: cornerSteerMap.get(wn),
         buckets,
       });
     }
+  }
+  if (cfg.proceduralWheels) {
+    wheels.push(...cfg.proceduralWheels);
   }
 
   return { bodyBuckets, lightAnchors, wheels };
@@ -958,7 +1096,11 @@ interface CarPaletteOptions {
   chromeColor?: number;
   rimColor?: number;
   brakeColor?: number;
+  caliperColor?: number;
   paintMode?: number;
+  groundLightFrontZ?: number;
+  groundLightRearZ?: number;
+  groundLightWidthScale?: number;
   hoodBounds?: HoodClipOptions;
   underHoodBaffle?: { halfW: number; zMin: number; zMax: number; yBack: number; yFront: number };
   shared: SharedCarTextures;
@@ -1055,7 +1197,42 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
     true
   );
 
-  // 3. Crisp black transparent automotive tinted glass
+  // 2b. Exposed woven carbon fiber (sideblades, wide flares, hood scoop, diffuser — immune to paint picker)
+  const carbonPair = makePair(
+    new THREE.MeshPhysicalMaterial({
+      color: 0xffffff,
+      map: opts.shared.carbonColorTex,
+      bumpMap: opts.shared.carbonBumpTex,
+      bumpScale: 0.005,
+      roughness: 0.28,
+      metalness: 0.22,
+      clearcoat: 0.92,
+      clearcoatRoughness: 0.09,
+      reflectivity: 0.95,
+      envMapIntensity: 1.25,
+      transparent: false,
+      side: THREE.DoubleSide,
+      depthWrite: true,
+    })
+  );
+
+  // 2c. Deep piano gloss black window surrounds, grille trim & smoked lamp housings
+  const glossBlackPair = makePair(
+    new THREE.MeshPhysicalMaterial({
+      color: 0x0b0d11,
+      roughness: 0.08,
+      metalness: 0.28,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.04,
+      reflectivity: 1.0,
+      envMapIntensity: 1.45,
+      transparent: false,
+      side: THREE.DoubleSide,
+      depthWrite: true,
+    })
+  );
+
+  // 3. Crisp black transparent automotive tinted cabin glass
   const glassPair = makePair(
     new THREE.MeshPhysicalMaterial({
       color: opts.glassColor ?? 0x05080d,
@@ -1067,6 +1244,26 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
       transparent: true,
       opacity: opts.glassOpacity ?? 0.6,
       envMapIntensity: 1.65,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+    true,
+    glassReflectUniforms,
+    false
+  );
+
+  // 3b. Crystal-clear optical lamp cover glass (lets underlying DRLs & LED bars shine crisply)
+  const clearGlassPair = makePair(
+    new THREE.MeshPhysicalMaterial({
+      color: 0xdce6f2,
+      roughness: 0.02,
+      metalness: 0.08,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.01,
+      reflectivity: 1.0,
+      transparent: true,
+      opacity: 0.26,
+      envMapIntensity: 1.85,
       side: THREE.DoubleSide,
       depthWrite: false,
     }),
@@ -1223,6 +1420,21 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
     })
   );
 
+  // 10b. Painted performance brake calipers & suspension coil springs
+  const caliperPair = makePair(
+    new THREE.MeshPhysicalMaterial({
+      color: opts.caliperColor ?? 0xc8141c,
+      roughness: 0.24,
+      metalness: 0.42,
+      clearcoat: 0.95,
+      clearcoatRoughness: 0.06,
+      envMapIntensity: 1.25,
+      transparent: false,
+      side: THREE.DoubleSide,
+      depthWrite: true,
+    })
+  );
+
   // 11. Textured rubber tires
   const tirePair = makePair(
     new THREE.MeshStandardMaterial({
@@ -1261,13 +1473,16 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
 
   type StaticBodyBucket = Exclude<
     keyof typeof parsed.bodyBuckets,
-    'taillightL' | 'taillightR' | 'signalLightL' | 'signalLightR'
+    'taillightL' | 'taillightR' | 'signalLightL' | 'signalLightR' | 'brakeLamp'
   >;
 
   const staticPairs: Record<StaticBodyBucket, { normal: THREE.Material; mirror: THREE.Material }> = {
     paint: paintPair,
     secondary: secondaryPair,
+    carbon: carbonPair,
+    glossBlack: glossBlackPair,
     glass: glassPair,
+    clearGlass: clearGlassPair,
     chrome: chromePair,
     darkTrim: darkTrimPair,
     leather: leatherPair,
@@ -1320,6 +1535,8 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
     const hoodCandidateBuckets: [keyof typeof parsed.bodyBuckets, { normal: THREE.Material; mirror: THREE.Material }][] = [
       ['paint', paintPair],
       ['secondary', secondaryPair],
+      ['carbon', carbonPair],
+      ['glossBlack', glossBlackPair],
       ['darkTrim', darkTrimPair],
       ['chrome', chromePair],
     ];
@@ -1388,19 +1605,20 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
         bk === 'taillightL' ||
         bk === 'taillightR' ||
         bk === 'signalLightL' ||
-        bk === 'signalLightR'
+        bk === 'signalLightR' ||
+        bk === 'brakeLamp'
       ) {
         continue;
       }
       const pair = staticPairs[bk];
       const mesh = new THREE.Mesh(geo, pair.normal);
       mesh.frustumCulled = true;
-      const isGlass = bk === 'glass';
+      const isGlass = bk === 'glass' || bk === 'clearGlass';
       const isLight = bk === 'headlight';
       // Only solid exterior shell casts shadow (skips high-poly chrome trims, leather, glass & lenses)
-      const castsShadow = bk === 'paint' || bk === 'secondary' || bk === 'darkTrim';
+      const castsShadow = bk === 'paint' || bk === 'secondary' || bk === 'carbon' || bk === 'darkTrim';
       const receivesShadow = !isGlass;
-      if (isGlass) mesh.renderOrder = 2;
+      if (isGlass) mesh.renderOrder = bk === 'clearGlass' ? 3 : 2;
       chassisGroup.add(mesh);
       bodyMeshes.push({ mesh, pair, castsShadow, receivesShadow });
       if (isLight) {
@@ -1446,6 +1664,15 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
       chassisGroup.add(tailRMesh);
     }
 
+    const brakeLampMesh = parsed.bodyBuckets.brakeLamp
+      ? new THREE.Mesh(parsed.bodyBuckets.brakeLamp, rearOffPair.normal)
+      : null;
+    if (brakeLampMesh) {
+      brakeLampMesh.frustumCulled = true;
+      brakeLampMesh.castShadow = false;
+      chassisGroup.add(brakeLampMesh);
+    }
+
     const sigLMesh = parsed.bodyBuckets.signalLightL
       ? new THREE.Mesh(parsed.bodyBuckets.signalLightL, signalOffPair.normal)
       : null;
@@ -1465,9 +1692,13 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
     }
 
     // Ground headlight dual-beam cone & rear red LED road spill (flat on asphalt)
-    const frontZ = Math.max(parsed.lightAnchors.sigL?.[2] ?? 2.15, parsed.lightAnchors.sigR?.[2] ?? 2.15, 2.0);
-    const rearZ = Math.min(parsed.lightAnchors.tailL?.[2] ?? -2.15, parsed.lightAnchors.tailR?.[2] ?? -2.15, -2.0);
-    const groundLights = createCarGroundLightRig(frontZ, rearZ, 0.98);
+    const frontZ =
+      opts.groundLightFrontZ ??
+      Math.max(parsed.lightAnchors.sigL?.[2] ?? 2.15, parsed.lightAnchors.sigR?.[2] ?? 2.15, 2.0);
+    const rearZ =
+      opts.groundLightRearZ ??
+      Math.min(parsed.lightAnchors.tailL?.[2] ?? -2.15, parsed.lightAnchors.tailR?.[2] ?? -2.15, -2.0);
+    const groundLights = createCarGroundLightRig(frontZ, rearZ, opts.groundLightWidthScale ?? 0.98);
     root.add(groundLights.group);
 
     const wheelPairs = {
@@ -1475,10 +1706,12 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
       rim: rimPair,
       wheelChrome: chromePair,
       wheelBrake: brakePair,
+      caliper: caliperPair,
     };
 
     const steerGroups: THREE.Group[] = [];
     const wheelGroups: THREE.Group[] = [];
+    const nonSpinMeshes: THREE.Mesh[] = [];
     const wheelMeshes: {
       mesh: THREE.Mesh;
       pair: { normal: THREE.Material; mirror: THREE.Material };
@@ -1486,27 +1719,39 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
 
     for (const w of parsed.wheels) {
       const wg = new THREE.Group();
+      let caliperMesh: THREE.Mesh | null = null;
       for (const bk of Object.keys(w.buckets) as (keyof typeof w.buckets)[]) {
         const geo = w.buckets[bk];
         if (!geo) continue;
         const pair = wheelPairs[bk];
         const wm = new THREE.Mesh(geo, pair.normal);
         wm.frustumCulled = true;
-        // High-poly wheels (up to 150K tris/car) skip shadow map since body shell already casts grounded shadow
+        // High-poly wheels skip shadow map since body shell already casts grounded shadow
         wm.castShadow = false;
         wm.receiveShadow = false;
-        wg.add(wm);
+        if (bk === 'caliper') {
+          caliperMesh = wm;
+          nonSpinMeshes.push(wm);
+        } else {
+          wg.add(wm);
+        }
         wheelMeshes.push({ mesh: wm, pair });
       }
-      if (w.pivot[2] > 0) {
+      const isSteerable = w.steerable ?? w.pivot[2] > 0;
+      if (isSteerable) {
         const sg = new THREE.Group();
         sg.position.set(w.pivot[0], w.pivot[1], w.pivot[2]);
         sg.add(wg);
+        if (caliperMesh) sg.add(caliperMesh);
         root.add(sg);
         steerGroups.push(sg);
       } else {
         wg.position.set(w.pivot[0], w.pivot[1], w.pivot[2]);
         root.add(wg);
+        if (caliperMesh) {
+          caliperMesh.position.set(w.pivot[0], w.pivot[1], w.pivot[2]);
+          root.add(caliperMesh);
+        }
       }
       wheelGroups.push(wg);
     }
@@ -1523,9 +1768,11 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
       for (let i = 0; i < bodyMeshes.length; i++) bodyMeshes[i].mesh.visible = vis;
       if (tailLMesh) tailLMesh.visible = vis;
       if (tailRMesh) tailRMesh.visible = vis;
+      if (brakeLampMesh) brakeLampMesh.visible = vis;
       if (sigLMesh) sigLMesh.visible = vis;
       if (sigRMesh) sigRMesh.visible = vis;
       for (let i = 0; i < wheelGroups.length; i++) wheelGroups[i].visible = vis;
+      for (let i = 0; i < nonSpinMeshes.length; i++) nonSpinMeshes[i].visible = vis;
       if (!vis) {
         groundLights.update(false, false, false);
       }
@@ -1618,6 +1865,11 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
           tailRMesh.material = mirrored ? pairR.mirror : pairR.normal;
           tailRMesh.receiveShadow = receiveShadow;
         }
+        if (brakeLampMesh) {
+          const bp = isBraking ? rearBrakePair : rearOffPair;
+          brakeLampMesh.material = mirrored ? bp.mirror : bp.normal;
+          brakeLampMesh.receiveShadow = receiveShadow;
+        }
 
         if (sigLMesh) {
           const spL = blinkL ? signalOnPair : signalOffPair;
@@ -1671,12 +1923,14 @@ export async function loadHighPolyCars(onTick?: () => void): Promise<(HighPolyCa
       return v;
     });
 
-  const [benz300Text, benz560Text, mustangText, jeepText, cobraText] = await Promise.all([
+  const [benz300Text, benz560Text, mustangText, jeepText, cobraText, r8Text, brabusText] = await Promise.all([
     tickP(loadOptionalText('/new-cars/Mercedes-Benz 300 SEL.obj')),
     tickP(loadOptionalText('/new-cars/Mercedes Benz 560 SEL.obj')),
     tickP(loadOptionalText('/new-cars/c-4/Mustang.obj')),
     tickP(loadOptionalText('/new-cars/c-5/Jeep_Compass_2021.obj')),
     tickP(loadOptionalText('/new-cars/c-6/Cobra.obj')),
+    tickP(loadOptionalText('/new-cars/c-3/r8.obj')),
+    tickP(loadOptionalText('/new-cars/c-7/brabus g63 6x62.obj')),
   ]);
 
   const { colorTex: tireColorTex, bumpTex: tireBumpTex } = buildTireTextures();
@@ -1685,6 +1939,7 @@ export async function loadHighPolyCars(onTick?: () => void): Promise<(HighPolyCa
     bumpTex: paintFlakeBumpTex,
     roughTex: paintRoughTex,
   } = buildMetallicPaintTextures();
+  const { colorTex: carbonColorTex, bumpTex: carbonBumpTex } = buildCarbonFiberTextures();
   const leatherBumpTex = buildGrainBumpTexture(11821, 56, 5);
   const darkTrimBumpTex = buildGrainBumpTexture(30917, 44, 6);
   const brushedMetalBumpTex = buildBrushedMetalBumpTexture();
@@ -1709,6 +1964,8 @@ export async function loadHighPolyCars(onTick?: () => void): Promise<(HighPolyCa
     paintBaseTex,
     paintFlakeBumpTex,
     paintRoughTex,
+    carbonColorTex,
+    carbonBumpTex,
     leatherBumpTex,
     darkTrimBumpTex,
     brushedMetalBumpTex,
@@ -1727,6 +1984,8 @@ export async function loadHighPolyCars(onTick?: () => void): Promise<(HighPolyCa
     paintFlakeBumpTex,
     paintRoughTex,
     paintBaseTex,
+    carbonColorTex,
+    carbonBumpTex,
     leatherBumpTex,
     darkTrimBumpTex,
     brushedMetalBumpTex,
@@ -2061,7 +2320,218 @@ export async function loadHighPolyCars(onTick?: () => void): Promise<(HighPolyCa
     });
   }
 
-  const cars: (HighPolyCarAssets | null)[] = [benz300, benz560, mustang, jeep, cobra];
+  // 6) Car 7: Audi R8 V10 — Suzuka Metallic Silver + Exposed Carbon Sideblades + Clear Optical Lenses + Red Calipers
+  let audiR8: HighPolyCarAssets | null = null;
+  if (r8Text) {
+    const parsed = parseHighPolyObj(r8Text, {
+      url: '/new-cars/c-3/r8.obj',
+      scale: 0.00102,
+      centerX: 0,
+      minY: 0,
+      centerZ: 0,
+      boxUvPaint: true,
+      wheelObjects: [],
+      spatialWheels: {
+        corners: [
+          { name: 'FL', xMin: 580, xMax: 1020, zMin: 800, zMax: 1620, steerable: true },
+          { name: 'FR', xMin: -1020, xMax: -580, zMin: 800, zMax: 1620, steerable: true },
+          { name: 'RL', xMin: 580, xMax: 1020, zMin: -1820, zMax: -1020, steerable: false },
+          { name: 'RR', xMin: -1020, xMax: -580, zMin: -1820, zMax: -1020, steerable: false },
+        ],
+        isCenterRef: (obj) => obj === 'tyre' || obj === 'rims 1',
+        mapWheelFace: (obj, _mtl, _avgX, avgY, avgZ, center) => {
+          if (obj === 'tyre') return 'tire';
+          if (obj === 'rims 1') return 'rim';
+          const rDist = Math.hypot(avgY - center[1], avgZ - center[2]);
+          if (rDist > 212) return null; // Keep stationary fender liners on body!
+          if (obj === 'metal 1') return 'caliper'; // Red performance brake calipers (non-spinning)
+          if (obj === 'metal 2' || obj === 'chrome') return 'wheelBrake'; // Ventilated rotors, hats & lug hubs
+          if (obj === 'Aluminium 1' || obj === 'Aluminum 2') return 'rim';
+          return null;
+        },
+      },
+      mapFaceBucket: (obj, mtl, avgX, _avgY, avgZ, _isWheel) => {
+        switch (obj) {
+          case 'body color':
+            return 'paint';
+          case 'black matt':
+            return 'carbon'; // Carbon fiber sideblades, front splitter & rear diffuser
+          case 'black gloss':
+          case 'trim':
+            return 'glossBlack';
+          case 'glass window':
+            return 'glass';
+          case 'glass lamp':
+            return 'clearGlass';
+          case 'glass projector':
+          case 'light':
+            return 'headlight';
+          case 'tail light red 1':
+            if (avgZ > -1000 || Math.abs(avgX) < 340) return 'brakeLamp';
+            return avgX >= 0 ? 'taillightL' : 'taillightR';
+          case 'tail light red 3':
+            if (mtl.includes('Carbon Fiber')) return 'glossBlack';
+            if (Math.abs(avgX) < 340) return 'brakeLamp';
+            return avgX >= 0 ? 'taillightL' : 'taillightR';
+          case 'tail light red 2':
+            return 'glossBlack';
+          case 'logo red':
+            return 'brakeLamp';
+          case 'chrome':
+          case 'Aluminium 1':
+          case 'Aluminum 2':
+            return 'chrome';
+          case 'interior 2':
+            return 'leather';
+          case 'interior 1':
+          case 'interior roof':
+          case 'grille':
+          case 'metal 1':
+          case 'metal 2':
+          default:
+            return 'darkTrim';
+        }
+      },
+    });
+    audiR8 = createHighPolyCar(parsed, {
+      paintColor: 0xc8ced8, // Suzuka Metallic Silver
+      paintRoughness: 0.14,
+      paintMetalness: 0.80,
+      paintClearcoat: 1.0,
+      glassColor: 0x05080d,
+      glassOpacity: 0.56,
+      rimColor: 0x7c8490, // Titanium Forged R8 10-spoke Y-rims
+      brakeColor: 0x8a919b,
+      caliperColor: 0xc8121b,
+      leatherColor: 0x73523a,
+      groundLightFrontZ: 2.15,
+      groundLightRearZ: -2.15,
+      groundLightWidthScale: 0.98,
+      hoodBounds: { minZ: 0.78, maxY: 0.86, minY: 0.52, maxAbsX: 0.88, minNormalY: 0.14 },
+      underHoodBaffle: { halfW: 0.68, zMin: 0.68, zMax: 1.95, yBack: 0.76, yFront: 0.64 },
+      shared,
+    });
+  }
+
+  // 7) Car 8: Brabus G63 6x6 — Obsidian Metallic + Carbon Flares/Scoop + Procedural 6x6 Portal Wheels + Roof LED Bar
+  let brabus6x6: HighPolyCarAssets | null = null;
+  if (brabusText) {
+    const S = 0.87;
+    const CZ = -0.02;
+    const wheelRadius = 0.460;
+    const frontZ = (2.3835 - CZ) * S;
+    const midZ = (-1.2530 - CZ) * S;
+    const rearZ = (-2.4400 - CZ) * S;
+    const procedural6x6 = buildBrabus6x6WheelSet([
+      { name: 'FL', pivot: [0.932, wheelRadius, frontZ], sideSign: 1, steerable: true, outerRadius: wheelRadius, width: 0.30, rimRadius: 0.238, caliperAngleRad: Math.PI * 0.82 },
+      { name: 'FR', pivot: [-0.932, wheelRadius, frontZ], sideSign: -1, steerable: true, outerRadius: wheelRadius, width: 0.30, rimRadius: 0.238, caliperAngleRad: Math.PI * 0.82 },
+      { name: 'ML', pivot: [0.942, wheelRadius, midZ], sideSign: 1, steerable: false, outerRadius: wheelRadius, width: 0.30, rimRadius: 0.238, caliperAngleRad: Math.PI * 0.18 },
+      { name: 'MR', pivot: [-0.942, wheelRadius, midZ], sideSign: -1, steerable: false, outerRadius: wheelRadius, width: 0.30, rimRadius: 0.238, caliperAngleRad: Math.PI * 0.18 },
+      { name: 'RL', pivot: [0.942, wheelRadius, rearZ], sideSign: 1, steerable: false, outerRadius: wheelRadius, width: 0.30, rimRadius: 0.238, caliperAngleRad: Math.PI * 0.18 },
+      { name: 'RR', pivot: [-0.942, wheelRadius, rearZ], sideSign: -1, steerable: false, outerRadius: wheelRadius, width: 0.30, rimRadius: 0.238, caliperAngleRad: Math.PI * 0.18 },
+    ]);
+
+    const parsed = parseHighPolyObj(brabusText, {
+      url: '/new-cars/c-7/brabus g63 6x62.obj',
+      scale: S,
+      centerX: 0,
+      minY: 0,
+      centerZ: CZ,
+      boxUvPaint: true,
+      wheelObjects: [],
+      proceduralWheels: procedural6x6.wheels,
+      mapFaceBucket: (obj, mtl, avgX, _avgY, _avgZ, _isWheel) => {
+        if (mtl === 'Material.010') return 'glass';
+
+        if (obj === 'front_fender.001_Plane.005') {
+          if (mtl === 'Material.001' || mtl === 'Material.002' || mtl === 'Material.004') return 'headlight';
+          if (mtl === 'Material.003') return 'glossBlack';
+          return 'carbon';
+        }
+
+        if (obj === 'front_shell_Plane') {
+          if (mtl === 'Material') return 'paint';
+          if (mtl === 'Material.002' || mtl === 'Material.004' || mtl === 'Material.022') return 'headlight';
+          if (mtl === 'Material.001' || mtl === 'Material.003' || mtl === 'Material.007') return 'glossBlack';
+          return 'darkTrim';
+        }
+
+        if (obj === 'Roof_Plane.011') {
+          if (mtl === 'Material') return 'paint';
+          if (mtl === 'Material.002' || mtl === 'Material.004') return avgX >= 0 ? 'signalLightL' : 'signalLightR';
+          if (mtl === 'Material.001') return 'chrome';
+          if (mtl === 'Material.005') return 'carbon';
+          return 'darkTrim';
+        }
+
+        if (obj === 'SMirrors_Plane.030') {
+          if (mtl === 'Material') return 'paint';
+          if (mtl === 'Material.002') return avgX >= 0 ? 'signalLightL' : 'signalLightR';
+          if (mtl === 'Material.001') return 'glass';
+          return 'carbon';
+        }
+
+        if (obj === 'RLights_Plane.027') {
+          if (mtl === 'Material.003') return 'glossBlack';
+          if (mtl === 'Material.002') return avgX >= 0 ? 'signalLightL' : 'signalLightR';
+          if (mtl === 'Material.015') return 'chrome';
+          return avgX >= 0 ? 'taillightL' : 'taillightR';
+        }
+
+        if (obj === 'RBumper_Plane.008') {
+          if (mtl === 'Material') return 'paint';
+          if (mtl === 'Material.002' || mtl === 'Material.014') return 'brakeLamp';
+          if (mtl === 'Material.001') return 'chrome';
+          return 'darkTrim';
+        }
+
+        if (
+          obj === 'Brabus_Logo_Plane.019' ||
+          obj === 'BLogo2_Plane.023' ||
+          obj === 'RLogo_Plane.044' ||
+          obj === 'Silancers_Circle.001' ||
+          obj === 'FBPlate_Plane.022' ||
+          obj === 'FNet_Plane.017' ||
+          obj === 'BezierCurve'
+        ) {
+          if (mtl === 'Material.001' || mtl === 'Material.011' || obj === 'BezierCurve' || obj === 'FBPlate_Plane.022' || obj === 'FNet_Plane.017' || obj === 'RLogo_Plane.044') {
+            return 'chrome';
+          }
+          return 'glossBlack';
+        }
+
+        if (obj === 'CSprings_Circle.003') return 'brake'; // Metallic springs; anodized gloss comes from caliper/brake
+        if (obj === 'front_fender_Plane.004' && mtl === 'Material.006') return 'chrome';
+        if (obj === 'FBNet_Plane.043') return 'glossBlack';
+        if (obj === 'Axels_Cylinder.001' || obj === 'VFloor_Plane.020') return 'darkTrim';
+
+        if (mtl === 'Material') return 'paint';
+        if (mtl === 'Material.005') return 'carbon';
+        if (mtl === 'Material.001' || mtl === 'Material.011') return 'chrome';
+        if (mtl === 'Material.007' || mtl === 'Material.003') return 'glossBlack';
+        return 'darkTrim';
+      },
+    });
+    brabus6x6 = createHighPolyCar(parsed, {
+      paintColor: 0x14161a, // Brabus Obsidian Metallic Black
+      paintRoughness: 0.14,
+      paintMetalness: 0.78,
+      paintClearcoat: 1.0,
+      glassColor: 0x04070c,
+      glassOpacity: 0.58,
+      rimColor: 0x262a30, // Forged Satin Black Brabus Monoblock-Y Spokes
+      brakeColor: 0x8c929a,
+      caliperColor: 0xd0161f,
+      groundLightFrontZ: 2.80,
+      groundLightRearZ: -2.90,
+      groundLightWidthScale: 1.08,
+      hoodBounds: { minZ: 1.38, maxY: 1.62, minY: 1.25, maxAbsX: 0.90, minNormalY: 0.14 },
+      underHoodBaffle: { halfW: 0.72, zMin: 1.20, zMax: 2.55, yBack: 1.44, yFront: 1.38 },
+      shared,
+    });
+  }
+
+  const cars: (HighPolyCarAssets | null)[] = [benz300, benz560, mustang, jeep, cobra, audiR8, brabus6x6];
   const firstCar = cars.find((c): c is HighPolyCarAssets => c !== null);
   for (const car of cars) {
     if (car) car.applyAnisotropy = (aniso: number) => shared.applyAnisotropy(aniso);

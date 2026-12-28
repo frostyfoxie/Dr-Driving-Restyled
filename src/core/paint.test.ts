@@ -18,11 +18,15 @@ test('normalizeHexColor accepts 6-digit hex and rejects invalid values', () => {
 });
 
 test('resolveCarPaintHex returns saved override or factory default', () => {
-  const colors = ['', '', '', '', '', '', ''];
+  const colors = ['', '', '', '', '', '', '', '', ''];
   assert.equal(resolveCarPaintHex(1, colors), DEFAULT_CAR_COLORS[1]);
   assert.equal(resolveCarPaintHex(1, colors), '#d4a23e');
+  assert.equal(resolveCarPaintHex(7, colors), '#c8ced8');
+  assert.equal(resolveCarPaintHex(8, colors), '#14161a');
   colors[6] = '#C8121B';
   assert.equal(resolveCarPaintHex(6, colors), '#c8121b');
+  colors[8] = '#D4A23E';
+  assert.equal(resolveCarPaintHex(8, colors), '#d4a23e');
   colors[6] = 'not-a-color';
   assert.equal(resolveCarPaintHex(6, colors), DEFAULT_CAR_COLORS[6]);
 });
