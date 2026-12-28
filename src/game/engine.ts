@@ -19,7 +19,14 @@ import { clamp, javaRound } from '../core/math';
 import { Mission, MISSION_NAMES } from '../core/mission';
 import { CAR_PAINT_LOCK_NOTE, normalizeHexColor, resolveCarPaintHex } from '../core/paint';
 import { captureWorldPose, copyWorldPoseInto, WorldPoseSnapshot } from '../core/renderPose';
-import { loadSave, SaveGame, ScenePreference, storeSave } from '../core/save';
+import {
+  GRAPHICS_MODE_LABELS,
+  loadSave,
+  SaveGame,
+  ScenePreference,
+  storeSave,
+  VALID_GRAPHICS_MODES,
+} from '../core/save';
 import { Phase, Session, SessionInput, WHEEL_KEY_RATE } from '../core/session';
 import { World } from '../core/world';
 import { Assets, loadAssets } from './assets';
@@ -75,6 +82,7 @@ const SP = {
   PAUSE_BACK: 41,
   CREDIT_PORTED: 42,
   CREDIT_REDESIGNED: 43,
+  HIGH_BEAM: 44,
 };
 
 const CLASS_NAMES = ['A CLASS', 'B CLASS', 'C CLASS', 'S CLASS'];
@@ -255,7 +263,11 @@ export class GameEngine {
       this.loadFrac = 0.97;
       this.assets = assets;
       this.scene = new SceneRenderer(this.glCanvas, assets);
-      this.scene.setMood(this.resolveSceneMood(this.save.sceneMood));
+      this.scene.setGraphicsMode(this.save.graphicsMode);
+      this.world.setGraphicsTrafficTarget(this.save.graphicsMode);
+      const initialMood = this.resolveSceneMood(this.save.sceneMood);
+      this.scene.setMood(initialMood);
+      this.world.isNightContext = initialMood === 'night';
       this.scene.setLiveReflections(this.save.liveReflections);
       this.scene.setCameraRigEnabled(this.save.cameraRig);
       this.scene.setSmokeEnabled(this.save.smoke);
@@ -336,6 +348,7 @@ export class GameEngine {
     p.setPad(SP.BLINKER_L, PAD_CLICK, -1, 326, sh - 74, 38, 40);
     p.setPad(SP.BLINKER_R, PAD_CLICK, -1, 470, sh - 74, 38, 40);
     p.setPad(SP.EMERGENCY, PAD_CLICK, -1, 398, sh - 74, 38, 40);
+    p.setPad(SP.HIGH_BEAM, PAD_CLICK, -1, 398, sh - 34, 20, 20);
     p.setPad(SP.MENU, PAD_CLICK, -1, cw, (4 * sh) / 8, 90, sh / 8);
     p.setPad(SP.MIRROR_BACK, PAD_CLICK, -1, cw, 60, 120, 60);
     p.setPad(SP.MIRROR_LEFT, PAD_CLICK, -1, cw - 200, 60, 45, 60);
@@ -526,21 +539,21 @@ export class GameEngine {
         p.clear();
         this.adjustWheelPosition();
         if (this.save.accelDisabled) p.activate(SP.WHEEL);
-        for (const i of [SP.ACCEL, SP.BRAKE, SP.GEAR, SP.CAMERA, SP.MIRROR_BACK, SP.MIRROR_LEFT, SP.MIRROR_RIGHT, SP.BLINKER_L, SP.BLINKER_R, SP.EMERGENCY, SP.MENU]) {
+        for (const i of [SP.ACCEL, SP.BRAKE, SP.GEAR, SP.CAMERA, SP.MIRROR_BACK, SP.MIRROR_LEFT, SP.MIRROR_RIGHT, SP.BLINKER_L, SP.BLINKER_R, SP.EMERGENCY, SP.HIGH_BEAM, SP.MENU]) {
           p.activate(i);
         }
         this.sfx(Snd.Start, 0.3);
         break;
       case 3:
         if (this.save.accelDisabled) p.activate(SP.WHEEL);
-        for (const i of [SP.ACCEL, SP.BRAKE, SP.GEAR, SP.CAMERA, SP.MENU, SP.BLINKER_L, SP.BLINKER_R, SP.EMERGENCY]) {
+        for (const i of [SP.ACCEL, SP.BRAKE, SP.GEAR, SP.CAMERA, SP.MENU, SP.BLINKER_L, SP.BLINKER_R, SP.EMERGENCY, SP.HIGH_BEAM]) {
           p.activate(i);
         }
         p.deactivate(SP.RACE);
         p.deactivate(SP.BACK_TO_MENU);
         break;
       case 4:
-        for (const i of [SP.WHEEL, SP.ACCEL, SP.BRAKE, SP.GEAR, SP.MENU, SP.BLINKER_L, SP.BLINKER_R, SP.EMERGENCY]) {
+        for (const i of [SP.WHEEL, SP.ACCEL, SP.BRAKE, SP.GEAR, SP.MENU, SP.BLINKER_L, SP.BLINKER_R, SP.EMERGENCY, SP.HIGH_BEAM]) {
           p.deactivate(i);
         }
         p.hide(SP.CAMERA);
@@ -718,7 +731,8 @@ export class GameEngine {
     this.lastTime = now;
     this.acc += rawDt;
     const step = 1 / 60;
-    while (this.acc >= step) {
+    let steps = 0;
+    while (this.acc >= step && steps < 4) {
       if ((this.mode === 2 || this.mode === 3) && this.session) {
         if (!this.prevWorldPose) {
           this.prevWorldPose = captureWorldPose(this.session.world);
@@ -730,7 +744,9 @@ export class GameEngine {
       this.keysPressed.clear();
       this.wheelNotches = 0;
       this.acc -= step;
+      steps++;
     }
+    if (steps >= 4 && this.acc >= step) this.acc = 0;
     this.draw(clamp(this.acc / step, 0, 1));
     this.scheduleNextFrame();
   }
@@ -824,8 +840,8 @@ export class GameEngine {
           return;
         }
         const sc = this.tabOption;
-        if (this.pressed('ArrowLeft')) sc.scroll = clamp(sc.scroll - 210, -130, 1780);
-        if (this.pressed('ArrowRight')) sc.scroll = clamp(sc.scroll + 210, -130, 1780);
+        if (this.pressed('ArrowLeft')) sc.scroll = clamp(sc.scroll - 210, -130, 1990);
+        if (this.pressed('ArrowRight')) sc.scroll = clamp(sc.scroll + 210, -130, 1990);
         return;
       }
       if (this.pressed('Tab')) {
@@ -849,7 +865,7 @@ export class GameEngine {
         }
       } else {
         const sc = this.mode === 10 ? this.tabStore : this.tabOption;
-        const hi = this.mode === 10 ? 360 : 1780;
+        const hi = this.mode === 10 ? 360 : 1990;
         if (this.pressed('ArrowLeft')) sc.scroll = clamp(sc.scroll - 210, -130, hi);
         if (this.pressed('ArrowRight')) sc.scroll = clamp(sc.scroll + 210, -130, hi);
       }
@@ -956,6 +972,8 @@ export class GameEngine {
       steer: 0,
       wheelHeld,
       horn: wheelClick || this.pressed('Space'),
+      flash: this.pads.getClicked(SP.HIGH_BEAM) || this.pressed('KeyF'),
+      flashHeld: this.down('KeyF') || (this.pads.p[SP.HIGH_BEAM].on && this.pads.p[SP.HIGH_BEAM].active),
       blinkerLeft: this.pads.getClicked(SP.BLINKER_L) || this.pressed('KeyQ'),
       blinkerRight: this.pads.getClicked(SP.BLINKER_R) || this.pressed('KeyE'),
       hazard: this.pads.getClicked(SP.EMERGENCY) || this.pressed('KeyH'),
@@ -1010,6 +1028,7 @@ export class GameEngine {
     }
 
     const w = s.world;
+    w.isNightContext = this.scene?.getMood() === 'night';
     this.audio.enabled = !this.save.soundDisabled;
     const live = s.phase === Phase.Starting || s.phase === Phase.Playing;
     this.audio.setLoop(Snd.Engine, live, 0.6);
@@ -1235,43 +1254,51 @@ export class GameEngine {
       this.openExternalLink('https://github.com/frostyfoxie');
       return;
     }
-    const tap = this.scrollTap(this.tabOption, -130, 1780);
+    const tap = this.scrollTap(this.tabOption, -130, 1990);
     if (tap !== null) {
       const s = this.save;
       if (tap === 0) {
+        const nextIdx = (VALID_GRAPHICS_MODES.indexOf(s.graphicsMode) + 1) % VALID_GRAPHICS_MODES.length;
+        s.graphicsMode = VALID_GRAPHICS_MODES[nextIdx];
+        this.scene?.setGraphicsMode(s.graphicsMode);
+        this.world.setGraphicsTrafficTarget(s.graphicsMode);
+        this.handleResize();
+      } else if (tap === 1) {
         s.liveReflections = !s.liveReflections;
         this.scene?.setLiveReflections(s.liveReflections);
-      } else if (tap === 1) {
+      } else if (tap === 2) {
         const scenePrefs: ScenePreference[] = ['random', ...MOOD_ORDER];
         const nextIdx = (scenePrefs.indexOf(s.sceneMood) + 1) % scenePrefs.length;
         const next = scenePrefs[nextIdx];
         s.sceneMood = next;
-        this.scene?.setMood(this.resolveSceneMood(next));
-      } else if (tap === 2) {
+        const resolved = this.resolveSceneMood(next);
+        this.scene?.setMood(resolved);
+        this.world.isNightContext = resolved === 'night';
+      } else if (tap === 3) {
         s.cameraRig = !s.cameraRig;
         this.scene?.setCameraRigEnabled(s.cameraRig);
-      } else if (tap === 3) {
+      } else if (tap === 4) {
         s.smoke = !s.smoke;
         this.scene?.setSmokeEnabled(s.smoke);
-      } else if (tap === 4) s.musicDisabled = !s.musicDisabled;
-      else if (tap === 5) s.soundDisabled = !s.soundDisabled;
-      else if (tap === 6) {
+      } else if (tap === 5) s.musicDisabled = !s.musicDisabled;
+      else if (tap === 6) s.soundDisabled = !s.soundDisabled;
+      else if (tap === 7) {
         if (!s.accelDisabled) { s.accelDisabled = true; s.leftWheel = false; }
         else if (s.leftWheel) { s.accelDisabled = false; s.leftWheel = false; }
         else s.leftWheel = true;
         this.adjustWheelPosition();
-      } else if (tap === 7) {
+      } else if (tap === 8) {
         s.wheelSensitivity = s.wheelSensitivity >= 4 ? -4 : s.wheelSensitivity + 1;
-      } else if (tap === 8) s.rightDriver = !s.rightDriver;
-      else if (tap === 9) s.showYard = !s.showYard;
-      else if (tap === 10) {
+      } else if (tap === 9) s.rightDriver = !s.rightDriver;
+      else if (tap === 10) s.showYard = !s.showYard;
+      else if (tap === 11) {
         s.guiSize = (s.guiSize + 1) % 3;
         this.gfx.scale = Gfx.scaleFor(s.guiSize);
         this.lastSh = 0;
       }
       storeSave(this.save);
     }
-    this.scrollDrag(this.tabOption, -130, 1780);
+    this.scrollDrag(this.tabOption, -130, 1990);
   }
 
   private processDialog(): void {
@@ -1625,36 +1652,39 @@ export class GameEngine {
     const sh = g.sh;
     const y = this.pads.p[SP.SCROLL].y;
     const f3 = this.tabOption.scroll + this.tabOption.drag;
-    for (let i = -4; i < 13; i++) {
+    for (let i = -4; i < 14; i++) {
       const f4 = -f3 + i * 210;
       if (f4 < -100 - g.shift) continue;
       if (f4 > 1010 + g.shift) break;
       g.h(m, S.MENU[2], f4 - 8, y);
-      if (i > -1 && i < 11) g.h(m, S.MENU[41], f4 - 20.5 + 5, y + 72 - 14);
+      if (i > -1 && i < 12) g.h(m, S.MENU[41], f4 - 20.5 + 5, y + 72 - 14);
       const labY = y + 72 - 14;
       const labX = f4 - 18;
       if (i === 0) {
+        this.bfb.c(g, m, 'Graphics', f4, y - 12);
+        this.bfb.d(g, m, GRAPHICS_MODE_LABELS[s.graphicsMode] ?? 'Balanced', labX, labY, 0.75);
+      } else if (i === 1) {
         this.bfb.c(g, m, 'Reflections', f4, y - 12);
         this.bfb.d(g, m, s.liveReflections ? 'On' : 'Off', labX, labY, 0.75);
-      } else if (i === 1) {
+      } else if (i === 2) {
         const sceneName = s.sceneMood === 'random' ? 'Random' : (MOOD_PRESETS[s.sceneMood]?.shortLabel ?? 'Random');
         this.bfb.c(g, m, 'Scene', f4, y - 12);
         this.bfb.d(g, m, sceneName, labX, labY, 0.75);
-      } else if (i === 2) {
+      } else if (i === 3) {
         this.bfb.c(g, m, 'Camera Rig', f4, y - 12);
         this.bfb.d(g, m, s.cameraRig ? 'On' : 'Off', labX, labY, 0.75);
-      } else if (i === 3) {
+      } else if (i === 4) {
         this.bfb.c(g, m, 'Smoke', f4, y - 12);
         this.bfb.d(g, m, s.smoke ? 'On' : 'Off', labX, labY, 0.75);
-      } else if (i === 4) {
+      } else if (i === 5) {
         g.h(m, S.MENU[35], f4 - 10, y - 12);
         g.h(m, S.MENU[s.musicDisabled ? 16 : 20], f4 + 22, y - 12);
         this.bfb.d(g, m, s.musicDisabled ? 'Off' : 'On', labX, labY, 0.75);
-      } else if (i === 5) {
+      } else if (i === 6) {
         g.h(m, S.MENU[34], f4 - 10, y - 12);
         g.h(m, S.MENU[s.soundDisabled ? 16 : 20], f4 + 22, y - 12);
         this.bfb.d(g, m, s.soundDisabled ? 'Off' : 'On', labX, labY, 0.75);
-      } else if (i === 6) {
+      } else if (i === 7) {
         let mode = 0;
         if (!s.accelDisabled) { g.h(m, S.MENU[31], f4, y - 12); mode = 2; }
         else if (s.leftWheel) { g.e(m, S.MENU[32], f4, y - 12, -1, 1); mode = 1; }
@@ -1662,19 +1692,19 @@ export class GameEngine {
         g.h(m, S.MENU[mode === 0 ? 21 : 22], labX - 16, labY);
         g.h(m, S.MENU[mode === 1 ? 21 : 22], labX, labY);
         g.h(m, S.MENU[mode === 2 ? 21 : 22], labX + 16, labY);
-      } else if (i === 7) {
+      } else if (i === 8) {
         g.h(m, S.MENU[33], f4, y - 12);
         this.bfb.d(g, m, `${s.wheelSensitivity + 5}`, labX, labY, 0.75);
-      } else if (i === 8) {
+      } else if (i === 9) {
         if (s.rightDriver) g.e(m, S.MENU[30], f4, y - 12, -1, 1);
         else g.h(m, S.MENU[30], f4, y - 12);
         g.h(m, S.MENU[s.rightDriver ? 22 : 21], labX - 8, labY);
         g.h(m, S.MENU[s.rightDriver ? 21 : 22], labX + 8, labY);
-      } else if (i === 9) {
+      } else if (i === 10) {
         this.bfb.c(g, m, s.showYard ? 'Mile/Yard' : 'KM/Meter', f4, y - 12);
         g.h(m, S.MENU[s.showYard ? 22 : 21], labX - 8, labY);
         g.h(m, S.MENU[s.showYard ? 21 : 22], labX + 8, labY);
-      } else if (i === 10) {
+      } else if (i === 11) {
         const name = ['Large', 'Medium', 'Small'][clamp(s.guiSize, 0, 2)];
         this.bfb.c(g, m, 'GUI Size', f4, y - 12);
         this.bfb.d(g, m, name, labX, labY, 0.75);
@@ -1939,6 +1969,26 @@ export class GameEngine {
     const cp = this.pads.p[SP.CAMERA];
     if (cp.visible) g.h(ui, S.CAMERA, cp.rx, cp.ry);
 
+    const fp = this.pads.p[SP.HIGH_BEAM];
+    if (mode === 2 || mode === 3 || mode === 4) {
+      if (cam4) {
+        fp.x = 398;
+        fp.y = sh - 34;
+        fp.szx = 20;
+        fp.szy = 20;
+        g.drawHighBeamButton(fp.x, fp.y, 14, w.flashLevel > 0.1, fp.on);
+      } else if (cp.visible) {
+        const sideOffset = this.save.leftWheel || !this.save.accelDisabled ? 48 : -48;
+        fp.x = cp.x + sideOffset;
+        fp.y = cp.y;
+        fp.szx = 20;
+        fp.szy = 20;
+        g.drawHighBeamButton(fp.x, fp.y, 15, w.flashLevel > 0.1, fp.on);
+      }
+      fp.rx = fp.x;
+      fp.ry = fp.y;
+    }
+
     if (mode === 2 && this.modeTime > 0.6) {
       const i = clamp(Math.trunc(4 - (this.modeTime * 5) / 3), 0, 2);
       g.h(ui, S.COUNT[i], cw, ch - 78);
@@ -2026,7 +2076,7 @@ export class GameEngine {
       'KEYBOARD',
       'W / Up: accelerate     S / Down: brake',
       'A D / Left Right: steer     1 2 3 4: gear P R N D',
-      'Q / E: indicators     H: hazard     Space: horn',
+      'Q / E: indicators     H: hazard     Space: horn     F: flash beams',
       'C: camera     L: lighting (Evening / Morning / Noon / Night)',
       'B / Z / X: mirrors     Esc / P: pause',
       'Menus: Tab pages, Space: start, Enter: OK, Esc: back',

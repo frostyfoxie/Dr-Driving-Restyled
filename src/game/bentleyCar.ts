@@ -3,7 +3,7 @@ import { attachCarReflectShader, CarReflectUniforms, createCarReflectUniforms } 
 import { extractHoodGeometry } from './highPolyCars';
 import type { CarLightState } from './highPolyCars';
 import { loadImage, loadText } from './assetLoader';
-import { createCarGroundLightRig, getSharedCarLightAssets } from './carLights';
+import { computeLedBlinkPulse } from './carLedShader';
 import type { CarRigVisualState } from './carRigPhysics';
 
 const BENTLEY_OBJ_URL = '/assets/cars/Bentley_Mulsanne.obj';
@@ -480,12 +480,8 @@ export async function loadBentleyCar(onTick?: () => void): Promise<BentleyCarAss
   playerMatMirror.side = THREE.DoubleSide;
   attachCarReflectShader(playerMatMirror, reflectUniforms, true);
 
-  const playerBrakeMat = playerMat.clone();
-  playerBrakeMat.emissiveIntensity = 1.95;
-  attachCarReflectShader(playerBrakeMat, reflectUniforms, true);
-  const playerBrakeMatMirror = playerBrakeMat.clone();
-  playerBrakeMatMirror.side = THREE.DoubleSide;
-  attachCarReflectShader(playerBrakeMatMirror, reflectUniforms, true);
+  const playerBrakeMat = playerMat;
+  const playerBrakeMatMirror = playerMatMirror;
 
   // Traffic materials share the glossy clearcoat setup + lighting mood refs (no custom player color bleed)
   const trafficReflectUniforms = createCarReflectUniforms(true, {
@@ -506,29 +502,11 @@ export async function loadBentleyCar(onTick?: () => void): Promise<BentleyCarAss
   const trafficMatMirror = trafficMat.clone();
   trafficMatMirror.side = THREE.DoubleSide;
   attachCarReflectShader(trafficMatMirror, trafficReflectUniforms, true);
-
-  const trafficBrakeMat = trafficMat.clone();
-  trafficBrakeMat.emissiveIntensity = 1.95;
-  attachCarReflectShader(trafficBrakeMat, trafficReflectUniforms, true);
-  const trafficBrakeMatMirror = trafficBrakeMat.clone();
-  trafficBrakeMatMirror.side = THREE.DoubleSide;
-  attachCarReflectShader(trafficBrakeMatMirror, trafficReflectUniforms, true);
+  const trafficBrakeMat = trafficMat;
+  const trafficBrakeMatMirror = trafficMatMirror;
+  const rigMaterials: THREE.Material[] = [];
 
   let isNightActive = false;
-
-  // Side-only crisp pixelated yellow/amber LED turn-signal strips (rear outer corners only, zero center light)
-  const sharedCarLights = getSharedCarLightAssets();
-  const turnGeo = new THREE.PlaneGeometry(0.24, 0.085);
-  const turnMat = new THREE.MeshBasicMaterial({
-    map: sharedCarLights.ledTurnEmissive,
-    color: new THREE.Color(0xffc000),
-    transparent: true,
-    opacity: 0.96,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    toneMapped: false,
-    side: THREE.DoubleSide,
-  });
 
   const hoodGeo = extractHoodGeometry(parsed.bodyGeo, {
     minZ: 0.58,
@@ -547,7 +525,26 @@ export async function loadBentleyCar(onTick?: () => void): Promise<BentleyCarAss
     chassisGroup.rotation.order = 'ZXY';
     root.add(chassisGroup);
 
-    const bodyMesh = new THREE.Mesh(parsed.bodyGeo, trafficMat);
+    // Per-rig LED uniforms sharing the exact same compiled shader program (zero stalls & independent traffic lights)
+    const rigTrafficUniforms = {
+      ...trafficReflectUniforms,
+      uLedHeadOn: { value: 0.0 },
+      uLedDrl: { value: 0.22 },
+      uLedTailRun: { value: 0.0 },
+      uLedBrake: { value: 0.0 },
+      uLedReverse: { value: 0.0 },
+      uLedBlinkL: { value: 0.0 },
+      uLedBlinkR: { value: 0.0 },
+      uLedBlinkPhase: { value: 0.0 },
+      uLedBlinkPulse: { value: 0.0 },
+    };
+    const rigTrafficMat = trafficMat.clone();
+    attachCarReflectShader(rigTrafficMat, rigTrafficUniforms, true);
+    const rigTrafficMatMirror = trafficMatMirror.clone();
+    attachCarReflectShader(rigTrafficMatMirror, rigTrafficUniforms, true);
+    rigMaterials.push(rigTrafficMat, rigTrafficMatMirror);
+
+    const bodyMesh = new THREE.Mesh(parsed.bodyGeo, rigTrafficMat);
     bodyMesh.frustumCulled = true;
     chassisGroup.add(bodyMesh);
 
@@ -559,23 +556,6 @@ export async function loadBentleyCar(onTick?: () => void): Promise<BentleyCarAss
       hoodMesh.visible = false;
       chassisGroup.add(hoodMesh);
     }
-
-    // Short diffused headlight wash & brake-only twin-side crimson wash (flat on road)
-    const groundLights = createCarGroundLightRig(2.38, -2.42, 1.06);
-    root.add(groundLights.group);
-
-    // Side-only rear yellow/amber LED turn signals (+X = left, -X = right)
-    const turnLMesh = new THREE.Mesh(turnGeo, turnMat);
-    turnLMesh.position.set(0.68, 0.73, -2.39);
-    turnLMesh.rotation.y = Math.PI;
-    turnLMesh.visible = false;
-    chassisGroup.add(turnLMesh);
-
-    const turnRMesh = new THREE.Mesh(turnGeo, turnMat);
-    turnRMesh.position.set(-0.68, 0.73, -2.39);
-    turnRMesh.rotation.y = Math.PI;
-    turnRMesh.visible = false;
-    chassisGroup.add(turnRMesh);
 
     const steerGroups: THREE.Group[] = [];
     const wheelGroups: THREE.Group[] = [];
@@ -606,9 +586,6 @@ export async function loadBentleyCar(onTick?: () => void): Promise<BentleyCarAss
     let prevCast: boolean | null = null;
     let prevRecv: boolean | null = null;
     let prevHoodOnly: boolean | null = null;
-    let prevBrake = false;
-    let prevBlinkL = false;
-    let prevBlinkR = false;
 
     return {
       root,
@@ -628,22 +605,33 @@ export async function loadBentleyCar(onTick?: () => void): Promise<BentleyCarAss
           if (prevHoodOnly !== true) {
             prevHoodOnly = true;
             bodyMesh.visible = false;
-            turnLMesh.visible = false;
-            turnRMesh.visible = false;
             for (let i = 0; i < wheelGroups.length; i++) wheelGroups[i].visible = false;
             if (hoodMesh) hoodMesh.visible = true;
           }
-          const headOn = !mirrored && (lights?.headlightsOn ?? isNightActive);
-          groundLights.update(headOn, false, false, 1.0);
           return;
         }
 
         const isBraking = lights ? lights.braking : braking;
-        const blinkL = Boolean(lights && lights.turnLeft && lights.blinkOn);
-        const blinkR = Boolean(lights && lights.turnRight && lights.blinkOn);
-        const headOn = !mirrored && (lights?.headlightsOn ?? isNightActive);
-        // Red brake lights & ground wash ONLY when braking
-        const tailOn = !mirrored && isBraking;
+        const headOn = lights?.headlightsOn ?? isNightActive;
+        const drlLevel = lights?.drlLevel ?? (isNightActive ? 1.0 : 0.25);
+        const tailRun = lights?.tailRunLevel ?? (isNightActive ? 0.85 : 0.0);
+        const reverse = Boolean(lights?.reverse);
+        const blinkL = Boolean(lights?.turnLeft);
+        const blinkR = Boolean(lights?.turnRight);
+        const blinkPhase = lights?.blinkPhase ?? (lights?.blinkOn ? 0.25 : 0.75);
+        const blinkPulse = computeLedBlinkPulse(blinkPhase);
+
+        const targetU = isPlayer ? reflectUniforms : rigTrafficUniforms;
+        targetU.uLedHeadOn.value = headOn ? 1.0 : 0.0;
+        targetU.uLedFlash.value = lights?.flashLevel ?? 0.0;
+        targetU.uLedDrl.value = drlLevel;
+        targetU.uLedTailRun.value = tailRun;
+        targetU.uLedBrake.value = isBraking ? 1.0 : 0.0;
+        targetU.uLedReverse.value = reverse ? 1.0 : 0.0;
+        targetU.uLedBlinkL.value = blinkL ? 1.0 : 0.0;
+        targetU.uLedBlinkR.value = blinkR ? 1.0 : 0.0;
+        targetU.uLedBlinkPhase.value = blinkPhase;
+        targetU.uLedBlinkPulse.value = blinkPulse;
 
         if (prevHoodOnly !== false) {
           prevHoodOnly = false;
@@ -651,10 +639,6 @@ export async function loadBentleyCar(onTick?: () => void): Promise<BentleyCarAss
           for (let i = 0; i < wheelGroups.length; i++) wheelGroups[i].visible = true;
           if (hoodMesh) hoodMesh.visible = false;
         }
-
-        turnLMesh.visible = !mirrored && blinkL;
-        turnRMesh.visible = !mirrored && blinkR;
-        groundLights.update(headOn, tailOn, isBraking, 0.58);
 
         const steerAngle = rig && rig.enabled ? rig.steerRad : 0;
         for (let i = 0; i < steerGroups.length; i++) {
@@ -668,10 +652,7 @@ export async function loadBentleyCar(onTick?: () => void): Promise<BentleyCarAss
           prevMirrored === mirrored &&
           prevPlayer === isPlayer &&
           prevCast === castShadow &&
-          prevRecv === receiveShadow &&
-          prevBrake === isBraking &&
-          prevBlinkL === blinkL &&
-          prevBlinkR === blinkR
+          prevRecv === receiveShadow
         ) {
           return;
         }
@@ -679,17 +660,10 @@ export async function loadBentleyCar(onTick?: () => void): Promise<BentleyCarAss
         prevPlayer = isPlayer;
         prevCast = castShadow;
         prevRecv = receiveShadow;
-        prevBrake = isBraking;
-        prevBlinkL = blinkL;
-        prevBlinkR = blinkR;
 
         const bodyMaterial = isPlayer
-          ? isBraking
-            ? mirrored ? playerBrakeMatMirror : playerBrakeMat
-            : mirrored ? playerMatMirror : playerMat
-          : isBraking
-          ? mirrored ? trafficBrakeMatMirror : trafficBrakeMat
-          : mirrored ? trafficMatMirror : trafficMat;
+          ? mirrored ? playerMatMirror : playerMat
+          : mirrored ? rigTrafficMatMirror : rigTrafficMat;
 
         const wheelMaterial = isPlayer
           ? mirrored ? playerMatMirror : playerMat
@@ -721,17 +695,12 @@ export async function loadBentleyCar(onTick?: () => void): Promise<BentleyCarAss
     for (const m of [
       playerMat,
       playerMatMirror,
-      playerBrakeMat,
-      playerBrakeMatMirror,
       trafficMat,
       trafficMatMirror,
-      trafficBrakeMat,
-      trafficBrakeMatMirror,
-      turnMat,
+      ...rigMaterials,
     ]) {
       m.dispose();
     }
-    turnGeo.dispose();
     for (const t of [pbr.diffuseTex, pbr.normalTex, pbr.roughnessTex, pbr.metalnessTex, pbr.emissiveTex, pbr.reflectMaskTex]) {
       t.dispose();
     }
@@ -755,17 +724,11 @@ export async function loadBentleyCar(onTick?: () => void): Promise<BentleyCarAss
     },
     setNightMode: (isNight: boolean) => {
       isNightActive = isNight;
-      // Red brake lights stay dark/off when NOT braking even at night
-      const runEm = 0.04;
-      const brkEm = isNight ? 2.85 : 1.95;
-      playerMat.emissiveIntensity = runEm;
-      playerMatMirror.emissiveIntensity = runEm;
-      trafficMat.emissiveIntensity = runEm;
-      trafficMatMirror.emissiveIntensity = runEm;
-      playerBrakeMat.emissiveIntensity = brkEm;
-      playerBrakeMatMirror.emissiveIntensity = brkEm;
-      trafficBrakeMat.emissiveIntensity = brkEm;
-      trafficBrakeMatMirror.emissiveIntensity = brkEm;
+      // Base emissive kept minimal; real body-mesh LED optics handle running, brake, reverse & turn via shader uniforms
+      playerMat.emissiveIntensity = 0.0;
+      playerMatMirror.emissiveIntensity = 0.0;
+      trafficMat.emissiveIntensity = 0.0;
+      trafficMatMirror.emissiveIntensity = 0.0;
     },
     createRig,
     applyAnisotropy,

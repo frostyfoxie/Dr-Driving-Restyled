@@ -164,6 +164,89 @@ export class Gfx {
     this.ctx.restore();
   }
 
+  /** Renders a sleek circular automotive dashboard high-beam flash button matching existing dash styling. */
+  drawHighBeamButton(cx: number, cy: number, radius: number, active: boolean, pressed: boolean): void {
+    const px = this.sx(cx - radius, radius * 2, cy - radius, radius * 2) + radius * this.k;
+    const py = this.oy + (cy + (pressed ? 1.5 : 0)) * this.k;
+    const r = radius * this.k;
+    const ctx = this.ctx;
+
+    ctx.save();
+    // Subtle outer halo glow when flashing high beams
+    if (active) {
+      const glow = ctx.createRadialGradient(px, py, r * 0.55, px, py, r * 1.65);
+      glow.addColorStop(0, 'rgba(72, 168, 255, 0.52)');
+      glow.addColorStop(1, 'rgba(72, 168, 255, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(px, py, r * 1.65, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Outer recessed brushed-metal bezel
+    const bezel = ctx.createLinearGradient(px, py - r, px, py + r);
+    bezel.addColorStop(0, '#5a6069');
+    bezel.addColorStop(0.5, '#252930');
+    bezel.addColorStop(1, '#444952');
+    ctx.beginPath();
+    ctx.arc(px, py, r, 0, Math.PI * 2);
+    ctx.fillStyle = bezel;
+    ctx.fill();
+
+    // Inner glass/matte tactile button cap
+    const innerR = r * 0.80;
+    const cap = ctx.createRadialGradient(px, py - innerR * 0.28, innerR * 0.1, px, py, innerR);
+    if (active) {
+      cap.addColorStop(0, '#3a88ff');
+      cap.addColorStop(1, '#0e3c8f');
+    } else if (pressed) {
+      cap.addColorStop(0, '#2a3038');
+      cap.addColorStop(1, '#121519');
+    } else {
+      cap.addColorStop(0, '#323740');
+      cap.addColorStop(1, '#16191e');
+    }
+    ctx.beginPath();
+    ctx.arc(px, py, innerR, 0, Math.PI * 2);
+    ctx.fillStyle = cap;
+    ctx.fill();
+
+    // Crisp rim highlight
+    ctx.strokeStyle = active ? 'rgba(170, 222, 255, 0.9)' : 'rgba(255, 255, 255, 0.18)';
+    ctx.lineWidth = Math.max(1, 1.1 * this.k);
+    ctx.stroke();
+
+    // Standard ISO high-beam headlamp symbol (blue-white when lit, clean silver when off)
+    const iconColor = active ? '#e6f5ff' : '#a8b8d0';
+    ctx.strokeStyle = iconColor;
+    ctx.fillStyle = iconColor;
+    ctx.lineWidth = Math.max(1.2, 1.65 * this.k);
+    ctx.lineCap = 'round';
+
+    const s = innerR * 0.44;
+    const ox = px + s * 0.18;
+    // Headlamp D-bowl facing left
+    ctx.beginPath();
+    ctx.moveTo(ox, py - s * 0.72);
+    ctx.lineTo(ox + s * 0.08, py - s * 0.72);
+    ctx.bezierCurveTo(ox + s * 1.15, py - s * 0.72, ox + s * 1.15, py + s * 0.72, ox + s * 0.08, py + s * 0.72);
+    ctx.lineTo(ox, py + s * 0.72);
+    ctx.quadraticCurveTo(ox - s * 0.24, py, ox, py - s * 0.72);
+    ctx.closePath();
+    ctx.stroke();
+
+    // 4 crisp horizontal high-beam rays extending left
+    const rays = [-0.56, -0.19, 0.19, 0.56];
+    for (const ry of rays) {
+      ctx.beginPath();
+      ctx.moveTo(ox - s * 0.34, py + ry * s);
+      ctx.lineTo(ox - s * 1.16, py + ry * s);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
   fillRectVirtual(cx: number, cy: number, halfW: number, halfH: number, color: string, alpha = 1): void {
     const left = cx - halfW;
     const top = cy - halfH;

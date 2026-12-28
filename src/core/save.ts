@@ -6,6 +6,14 @@ export type ScenePreference = 'random' | LightingMood;
 export const VALID_MOODS: readonly LightingMood[] = ['sunset', 'morning', 'noon', 'night'];
 const VALID_SCENE_PREFS: readonly ScenePreference[] = ['random', ...VALID_MOODS];
 
+export type GraphicsMode = 'smooth' | 'balanced' | 'ultra';
+export const VALID_GRAPHICS_MODES: readonly GraphicsMode[] = ['smooth', 'balanced', 'ultra'];
+export const GRAPHICS_MODE_LABELS: Record<GraphicsMode, string> = {
+  smooth: 'Smooth',
+  balanced: 'Balanced',
+  ultra: 'Ultra',
+};
+
 export const SERIAL_VERSION = '1.0';
 export const MAX_SAVE_CAR = 32;
 export const MAX_ACHIEVEMENT = 32;
@@ -26,6 +34,7 @@ export interface SaveGame {
   cameraRig: boolean;
   smoke: boolean;
   sceneMood: ScenePreference;
+  graphicsMode: GraphicsMode;
   rateRewarded: boolean;
   testGrant100k: boolean;
 
@@ -78,6 +87,7 @@ export function defaultSave(): SaveGame {
     cameraRig: false,
     smoke: false,
     sceneMood: 'morning',
+    graphicsMode: 'balanced',
     rateRewarded: false,
     testGrant100k: true,
     driverLevel: 0,
@@ -125,6 +135,7 @@ export function saveToJson(s: SaveGame): string {
     bCameraRig: s.cameraRig,
     bSmoke: s.smoke,
     sSceneMood: s.sceneMood,
+    sGraphicsMode: s.graphicsMode,
     bRateRewarded: s.rateRewarded,
     bTestGrant100k: s.testGrant100k,
     iDriverLevel: s.driverLevel,
@@ -190,6 +201,8 @@ export function loadSaveFromJson(raw: string): SaveGame {
     s.smoke = gb('bSmoke', false);
     const rawMood = typeof o.sSceneMood === 'string' ? (o.sSceneMood as ScenePreference) : 'morning';
     s.sceneMood = VALID_SCENE_PREFS.includes(rawMood) ? rawMood : 'morning';
+    const rawGraphics = typeof o.sGraphicsMode === 'string' ? (o.sGraphicsMode as GraphicsMode) : 'balanced';
+    s.graphicsMode = VALID_GRAPHICS_MODES.includes(rawGraphics) ? rawGraphics : 'balanced';
     s.guiSize = clamp(gi('iGuiSize', 2), 0, 2);
     s.driverLevel = gi('iDriverLevel');
     s.driverExp = gi('iDriverExp');

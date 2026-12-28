@@ -24,6 +24,17 @@ export interface CarReflectUniforms {
   uPaintMode: { value: number };
   /** 1.0 when rendering inside the luxury garage showroom, 0.0 outdoors. */
   uStudioMode: { value: number };
+  /** Real body-mesh LED lighting uniforms (used by Bentley Mulsanne single-mesh shader; zero material swaps). */
+  uLedHeadOn: { value: number };
+  uLedFlash: { value: number };
+  uLedDrl: { value: number };
+  uLedTailRun: { value: number };
+  uLedBrake: { value: number };
+  uLedReverse: { value: number };
+  uLedBlinkL: { value: number };
+  uLedBlinkR: { value: number };
+  uLedBlinkPhase: { value: number };
+  uLedBlinkPulse: { value: number };
 }
 
 export interface CarReflectOptions {
@@ -67,6 +78,16 @@ export function createCarReflectUniforms(isPaint: boolean, opts: Partial<CarRefl
     uUseCustomColor: { value: opts.initialColor ? 1.0 : 0.0 },
     uPaintMode: { value: opts.paintMode ?? 1.0 },
     uStudioMode: { value: 0.0 },
+    uLedHeadOn: { value: 0.0 },
+    uLedFlash: { value: 0.0 },
+    uLedDrl: { value: 0.22 },
+    uLedTailRun: { value: 0.0 },
+    uLedBrake: { value: 0.0 },
+    uLedReverse: { value: 0.0 },
+    uLedBlinkL: { value: 0.0 },
+    uLedBlinkR: { value: 0.0 },
+    uLedBlinkPhase: { value: 0.0 },
+    uLedBlinkPulse: { value: 0.0 },
   };
 }
 
@@ -181,7 +202,7 @@ export function attachCarReflectShader(
   uniforms: CarReflectUniforms,
   isPaint: boolean
 ): void {
-  const key = isPaint ? 'car-live-reflect-paint-v6' : 'car-live-reflect-glass-v6';
+  const key = isPaint ? 'car-live-reflect-paint-v9' : 'car-live-reflect-glass-v9';
   mat.customProgramCacheKey = () => key;
 
   mat.onBeforeCompile = (shader) => {
@@ -202,6 +223,16 @@ export function attachCarReflectShader(
     shader.uniforms.uUseCustomColor = uniforms.uUseCustomColor;
     shader.uniforms.uPaintMode = uniforms.uPaintMode;
     shader.uniforms.uStudioMode = uniforms.uStudioMode;
+    shader.uniforms.uLedHeadOn = uniforms.uLedHeadOn;
+    shader.uniforms.uLedFlash = uniforms.uLedFlash;
+    shader.uniforms.uLedDrl = uniforms.uLedDrl;
+    shader.uniforms.uLedTailRun = uniforms.uLedTailRun;
+    shader.uniforms.uLedBrake = uniforms.uLedBrake;
+    shader.uniforms.uLedReverse = uniforms.uLedReverse;
+    shader.uniforms.uLedBlinkL = uniforms.uLedBlinkL;
+    shader.uniforms.uLedBlinkR = uniforms.uLedBlinkR;
+    shader.uniforms.uLedBlinkPhase = uniforms.uLedBlinkPhase;
+    shader.uniforms.uLedBlinkPulse = uniforms.uLedBlinkPulse;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -247,6 +278,16 @@ uniform vec3 uCustomColor;
 uniform float uUseCustomColor;
 uniform float uPaintMode;
 uniform float uStudioMode;
+uniform float uLedHeadOn;
+uniform float uLedFlash;
+uniform float uLedDrl;
+uniform float uLedTailRun;
+uniform float uLedBrake;
+uniform float uLedReverse;
+uniform float uLedBlinkL;
+uniform float uLedBlinkR;
+uniform float uLedBlinkPhase;
+uniform float uLedBlinkPulse;
 varying vec3 vCarToCamWorld;
 varying vec3 vCarWorldNormal;
 varying vec3 vCarLocalPos;
@@ -418,6 +459,54 @@ if (uPaintMode > 1.5 && uPaintMode < 2.5) {
     );
     outgoingLight += rimTint * fresPow4 * mix(0.28, 0.40, chromeMask) * smoothstep(-0.30, 0.55, cN.y) * reflTotal;
   }
+  // Bentley Mulsanne real body-mesh headlight & taillight pixelated LED optics (zero floating planes!)
+  if (uPaintMode > 1.5 && uPaintMode < 2.5) {
+    vec3 blp = vCarLocalPos;
+    vec3 bln = normalize(vCarLocalNormal);
+    float bAbsX = abs(blp.x);
+    vec3 bEm = vec3(0.0);
+
+    // Real front dual-headlamp bezels (smooth continuous projector optics & DRL ring)
+    if (blp.z > 2.02 && blp.y > 0.44 && blp.y < 0.84 && bAbsX > 0.36 && bAbsX < 0.96 && bln.z > 0.28 && paintMask < 0.40) {
+      float outerDx = (bAbsX - 0.66) / 0.18;
+      float outerDy = (blp.y - 0.63) / 0.12;
+      float r = sqrt(outerDx * outerDx + outerDy * outerDy);
+      float projector = exp(-r * r * 1.15);
+      float coreHot = exp(-r * r * 2.8);
+      float drlRing = smoothstep(0.55, 0.82, r) * (1.0 - smoothstep(0.95, 1.22, r));
+      float fBlink = blp.x > 0.0 ? uLedBlinkL : uLedBlinkR;
+      float fAmbZone = smoothstep(0.76, 0.85, bAbsX);
+      float fAmb = fBlink * uLedBlinkPulse * fAmbZone;
+      vec3 headCol = mix(vec3(1.0, 0.95, 0.86), vec3(1.0, 1.0, 1.0), coreHot) * (0.45 + 1.1 * projector + 0.6 * coreHot) * uLedHeadOn * 1.65;
+      vec3 flashCol = mix(vec3(0.94, 0.97, 1.0), vec3(1.0, 1.0, 1.0), coreHot) * (0.7 + 1.1 * projector + 0.7 * coreHot) * uLedFlash * 2.85;
+      vec3 drlCol = vec3(0.92, 0.96, 1.0) * drlRing * uLedDrl * 0.95;
+      vec3 ambCol = vec3(1.0, 0.54, 0.05) * fAmb * 2.85;
+      bEm += (headCol + flashCol + drlCol) * (1.0 - fAmb * 0.92) + ambCol;
+    }
+
+    // Real rear taillight housings (smooth glossy ruby tail/brake, reverse inner lower, outer amber blinker)
+    if (blp.z < -1.96 && bAbsX > 0.34 && bAbsX < 0.95 && blp.y > 0.52 && blp.y < 0.92 && bln.z < -0.20) {
+      float tailRedMask = clamp(smoothstep(0.28, 0.62, diffuseColor.r - max(diffuseColor.g, diffuseColor.b) * 1.25), 0.0, 1.0);
+      if (tailRedMask > 0.05) {
+        float uOut = clamp((bAbsX - 0.52) / 0.36, 0.0, 1.0);
+        float vUp = clamp((blp.y - 0.58) / 0.24, 0.0, 1.0);
+        float tBlink = blp.x > 0.0 ? uLedBlinkL : uLedBlinkR;
+        float turnZ = smoothstep(0.58, 0.74, uOut) * smoothstep(0.18, 0.42, vUp);
+        float turnOn = tBlink * uLedBlinkPulse * turnZ;
+        float revZ = (1.0 - smoothstep(0.22, 0.42, uOut)) * (1.0 - smoothstep(0.26, 0.48, vUp));
+        float revOn = uLedReverse * revZ;
+        float hotCore = exp(-pow((vUp - 0.50) / 0.38, 2.0));
+        float redMask = (1.0 - clamp(turnOn * 0.94, 0.0, 0.94)) * (1.0 - clamp(revOn * 0.94, 0.0, 0.94));
+        vec3 runCol = vec3(0.95, 0.04, 0.015) * (0.55 + 0.5 * hotCore) * uLedTailRun * 0.95;
+        vec3 brkCol = mix(vec3(1.0, 0.055, 0.018), vec3(1.0, 0.24, 0.08), hotCore * 0.4) * (0.7 + 0.65 * hotCore) * uLedBrake * 2.55;
+        vec3 ambCol = vec3(1.0, 0.50, 0.04) * turnOn * 2.85;
+        vec3 revCol = vec3(0.92, 0.96, 1.0) * revOn * 2.4;
+        bEm += ((runCol + brkCol) * redMask + ambCol + revCol) * tailRedMask;
+      }
+    }
+
+    outgoingLight += bEm;
+  }
 }
 #include <opaque_fragment>`
       : `{
@@ -480,7 +569,7 @@ export class CarEnvProbe {
   private lastX = 0;
   private lastY = 0;
   private lastZ = 0;
-  private readonly faceInterval: number;
+  private faceInterval: number;
   private readonly targets: CarReflectUniforms[] = [];
 
   constructor(renderer: THREE.WebGLRenderer, readonly isSoftwareGl: boolean) {
@@ -557,6 +646,10 @@ export class CarEnvProbe {
     } else {
       this.invalidate();
     }
+  }
+
+  setFaceInterval(frames: number): void {
+    this.faceInterval = Math.max(1, Math.round(frames));
   }
 
   invalidate(): void {

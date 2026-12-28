@@ -83,6 +83,7 @@ uniform float uWarmPreserve;
 uniform float uToneMode;
 uniform vec2 uTexelSize;
 uniform float uSharpen;
+uniform float uWideBloomWeight;
 uniform vec4 uCropUv;
 varying vec2 vUv;
 
@@ -193,20 +194,17 @@ void main() {
 
   vec2 centered = vUv - 0.5;
   float r2 = dot(centered, centered);
-  // Quadratic edge weighting keeps the center razor-sharp while softening corners subtly (0.0015 peak)
-  vec2 chromaOff = centered * (r2 * 4.0) * uChromaAmount;
-
   vec4 cG = texture2D(tScene, vUv);
-  vec4 cR = texture2D(tScene, clamp(vUv + chromaOff, uvMinSafe, uvMaxSafe));
-  vec4 cB = texture2D(tScene, clamp(vUv - chromaOff, uvMinSafe, uvMaxSafe));
-
-  // Preserve clean un-fringed transparency around the garage car silhouette & viewport borders
   float alpha = cG.a;
-  vec3 sceneCol = vec3(
-    mix(cG.r, cR.r, step(0.95, cR.a)),
-    cG.g,
-    mix(cG.b, cB.b, step(0.95, cB.a))
-  );
+  vec3 sceneCol = cG.rgb;
+  // Preserve clean un-fringed transparency around the garage car silhouette & viewport borders
+  if (uChromaAmount > 0.00001) {
+    vec2 chromaOff = centered * (r2 * 4.0) * uChromaAmount;
+    vec4 cR = texture2D(tScene, clamp(vUv + chromaOff, uvMinSafe, uvMaxSafe));
+    vec4 cB = texture2D(tScene, clamp(vUv - chromaOff, uvMinSafe, uvMaxSafe));
+    sceneCol.r = mix(cG.r, cR.r, step(0.95, cR.a));
+    sceneCol.b = mix(cG.b, cB.b, step(0.95, cB.a));
+  }
 
   // Halo-free contrast-adaptive 4-tap micro-sharpen (restricted strictly inside opaque viewport pixels)
   if (uSharpen > 0.001 && alpha > 0.98) {
@@ -227,8 +225,12 @@ void main() {
     }
   }
 
-  // Combine tight + wide 2:1 anamorphic halation bloom
-  vec3 bloom = (texture2D(tBloomTight, vUv).rgb * 0.62 + texture2D(tBloomWide, vUv).rgb * 0.54) * mix(1.0, cropMask, uOpaqueOutput);
+  // Combine tight + optional wide 2:1 anamorphic halation bloom
+  vec3 bloomSum = texture2D(tBloomTight, vUv).rgb * 0.62;
+  if (uWideBloomWeight > 0.001) {
+    bloomSum += texture2D(tBloomWide, vUv).rgb * uWideBloomWeight;
+  }
+  vec3 bloom = bloomSum * mix(1.0, cropMask, uOpaqueOutput);
   vec3 hdr = sceneCol + bloom * uBloomStrength;
 
   // Apply exposure and selected tone mapper (AgX Punchy by day, exact ACESFilmic by night)
@@ -253,11 +255,13 @@ void main() {
   vec3 outCol = linearToSRGBExact(graded);
 
   // Fine animated filmic grain (0.015 intensity) — weighted slightly higher in midtones like real 35mm stock
-  float g1 = hashGrain(gl_FragCoord.xy + vec2(fract(uTime * 17.3) * 213.7, fract(uTime * 11.7) * 149.3));
-  float g2 = hashGrain(gl_FragCoord.xy + vec2(fract(uTime * 23.1) * 97.1, fract(uTime * 13.9) * 311.9));
-  float grain = (g1 + g2 - 1.0) * uGrainIntensity;
-  float midWeight = 0.55 + 0.45 * (1.0 - abs(dot(outCol, vec3(0.299, 0.587, 0.114)) * 2.0 - 1.0));
-  outCol = clamp(outCol + vec3(grain * midWeight) * mix(alpha, 1.0, uOpaqueOutput), 0.0, 1.0);
+  if (uGrainIntensity > 0.0001) {
+    float g1 = hashGrain(gl_FragCoord.xy + vec2(fract(uTime * 17.3) * 213.7, fract(uTime * 11.7) * 149.3));
+    float g2 = hashGrain(gl_FragCoord.xy + vec2(fract(uTime * 23.1) * 97.1, fract(uTime * 13.9) * 311.9));
+    float grain = (g1 + g2 - 1.0) * uGrainIntensity;
+    float midWeight = 0.55 + 0.45 * (1.0 - abs(dot(outCol, vec3(0.299, 0.587, 0.114)) * 2.0 - 1.0));
+    outCol = clamp(outCol + vec3(grain * midWeight) * mix(alpha, 1.0, uOpaqueOutput), 0.0, 1.0);
+  }
 
   if (uOpaqueOutput > 0.5) {
     gl_FragColor = vec4(outCol, 1.0);
@@ -283,6 +287,7 @@ export interface CinematicPostOptions {
   warmPreserve?: number;
   halationNeutral?: boolean;
   sharpen?: number;
+  quality?: 'balanced' | 'ultra';
   cropUv?: [number, number, number, number];
   opaqueOutput: boolean;
   time: number;
@@ -297,7 +302,7 @@ export interface CinematicPostOptions {
  *  4. Official AgX tone mapping with soft highlight desaturation toward creamy white
  */
 export class CinematicPost {
-  readonly sceneRT: THREE.WebGLRenderTarget;
+  sceneRT: THREE.WebGLRenderTarget;
   private rtBright: THREE.WebGLRenderTarget;
   private rtBlurA: THREE.WebGLRenderTarget;
   private rtBlurB: THREE.WebGLRenderTarget;
@@ -316,6 +321,9 @@ export class CinematicPost {
   private width = 1;
   private height = 1;
   private readonly rtType: THREE.TextureDataType;
+  private readonly supportsMsaaFloat: boolean;
+  private msaaSamples = 0;
+  private quality: 'balanced' | 'ultra' = 'balanced';
   private lastHalationNeutral: boolean | null = null;
 
   constructor(renderer: THREE.WebGLRenderer, readonly isSoftwareGl: boolean) {
@@ -325,20 +333,10 @@ export class CinematicPost {
       isWebGL2 &&
       Boolean(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
     this.rtType = hasFloatBuf ? THREE.HalfFloatType : THREE.UnsignedByteType;
+    this.supportsMsaaFloat = isWebGL2 && !isSoftwareGl && Boolean(gl.getExtension('EXT_color_buffer_float'));
 
-    // Balanced 2x MSAA on HDR FBO keeps edges clean while avoiding 4x HalfFloat fillrate bottlenecks at Night
-    const msaaSamples = isWebGL2 && !isSoftwareGl && Boolean(gl.getExtension('EXT_color_buffer_float')) ? 2 : 0;
-
-    const sceneOpts: THREE.RenderTargetOptions = {
-      type: this.rtType,
-      minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter,
-      format: THREE.RGBAFormat,
-      depthBuffer: true,
-      stencilBuffer: false,
-      colorSpace: THREE.LinearSRGBColorSpace,
-      samples: msaaSamples,
-    };
+    // Default 'balanced' mode runs with 0x MSAA for fast frame times; 'ultra' switches to 2x MSAA.
+    this.msaaSamples = 0;
 
     const bloomOpts: THREE.RenderTargetOptions = {
       type: this.rtType,
@@ -352,7 +350,7 @@ export class CinematicPost {
       wrapT: THREE.ClampToEdgeWrapping,
     };
 
-    this.sceneRT = new THREE.WebGLRenderTarget(64, 64, sceneOpts);
+    this.sceneRT = this.createSceneRT(64, 64, this.msaaSamples);
     this.rtBright = new THREE.WebGLRenderTarget(32, 32, bloomOpts);
     this.rtBlurA = new THREE.WebGLRenderTarget(16, 16, bloomOpts);
     this.rtBlurB = new THREE.WebGLRenderTarget(16, 16, bloomOpts);
@@ -402,7 +400,8 @@ export class CinematicPost {
         uWarmPreserve: { value: 0.65 },
         uToneMode: { value: 0.0 },
         uTexelSize: { value: new THREE.Vector2(1 / 64, 1 / 64) },
-        uSharpen: { value: 0.34 },
+        uSharpen: { value: 0.0 },
+        uWideBloomWeight: { value: 0.0 },
         uCropUv: { value: new THREE.Vector4(0, 0, 1, 1) },
       },
       vertexShader: FULLSCREEN_VERT,
@@ -422,6 +421,31 @@ export class CinematicPost {
     this.postScene.matrixWorldAutoUpdate = false;
     this.postCam.matrixAutoUpdate = false;
     this.postCam.updateMatrixWorld(true);
+  }
+
+  private createSceneRT(w: number, h: number, samples: number): THREE.WebGLRenderTarget {
+    return new THREE.WebGLRenderTarget(w, h, {
+      type: this.rtType,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      format: THREE.RGBAFormat,
+      depthBuffer: true,
+      stencilBuffer: false,
+      colorSpace: THREE.LinearSRGBColorSpace,
+      samples,
+    });
+  }
+
+  setQuality(mode: 'balanced' | 'ultra'): void {
+    this.quality = mode;
+    const desiredSamples = mode === 'ultra' && this.supportsMsaaFloat ? 2 : 0;
+    if (desiredSamples !== this.msaaSamples) {
+      this.msaaSamples = desiredSamples;
+      const oldRT = this.sceneRT;
+      this.sceneRT = this.createSceneRT(this.width, this.height, desiredSamples);
+      this.compositeMat.uniforms.tScene.value = this.sceneRT.texture;
+      oldRT.dispose();
+    }
   }
 
   resize(drawingWidth: number, drawingHeight: number): void {
@@ -494,17 +518,21 @@ export class CinematicPost {
     this.blurMat.uniforms.uDirection.value.set(0, tyQ * (isNightBloom ? 1.35 : 0.7) * rScale);
     this.renderPass(renderer, this.blurMat, this.rtBlurB);
 
-    // 3. Wide atmospheric halation pass (eighth-res single wide smooth blur)
-    const txE = 1 / this.rtWideA.width;
-    const tyE = 1 / this.rtWideA.height;
+    const isUltra = (opts.quality ?? this.quality) === 'ultra';
 
-    this.blurMat.uniforms.tInput.value = this.rtBlurB.texture;
-    this.blurMat.uniforms.uDirection.value.set(txE * (isNightBloom ? 2.45 : 2.1) * rScale, 0);
-    this.renderPass(renderer, this.blurMat, this.rtWideA);
+    // 3. Wide atmospheric halation pass (ultra only; balanced uses tight quarter-res bloom for higher FPS)
+    if (isUltra) {
+      const txE = 1 / this.rtWideA.width;
+      const tyE = 1 / this.rtWideA.height;
 
-    this.blurMat.uniforms.tInput.value = this.rtWideA.texture;
-    this.blurMat.uniforms.uDirection.value.set(0, tyE * (isNightBloom ? 2.25 : 1.05) * rScale);
-    this.renderPass(renderer, this.blurMat, this.rtWideB);
+      this.blurMat.uniforms.tInput.value = this.rtBlurB.texture;
+      this.blurMat.uniforms.uDirection.value.set(txE * (isNightBloom ? 2.45 : 2.1) * rScale, 0);
+      this.renderPass(renderer, this.blurMat, this.rtWideA);
+
+      this.blurMat.uniforms.tInput.value = this.rtWideA.texture;
+      this.blurMat.uniforms.uDirection.value.set(0, tyE * (isNightBloom ? 2.25 : 1.05) * rScale);
+      this.renderPass(renderer, this.blurMat, this.rtWideB);
+    }
 
     // 4. Composite directly to screen framebuffer
     this.compositeMat.uniforms.uExposure.value = opts.exposure;
@@ -514,7 +542,10 @@ export class CinematicPost {
     this.compositeMat.uniforms.uWarmPreserve.value = opts.warmPreserve ?? 0.65;
     this.compositeMat.uniforms.uToneMode.value = opts.toneMapper === 'aces' ? 1.0 : 0.0;
     this.compositeMat.uniforms.uTime.value = opts.time;
-    this.compositeMat.uniforms.uSharpen.value = opts.sharpen ?? 0.34;
+    this.compositeMat.uniforms.uChromaAmount.value = isUltra ? 0.0015 : 0.0;
+    this.compositeMat.uniforms.uGrainIntensity.value = isUltra ? 0.015 : 0.0;
+    this.compositeMat.uniforms.uWideBloomWeight.value = isUltra ? 0.54 : 0.0;
+    this.compositeMat.uniforms.uSharpen.value = isUltra ? (opts.sharpen ?? 0.34) : 0.0;
     this.compositeMat.uniforms.uCropUv.value.set(cUv[0], cUv[1], cUv[2], cUv[3]);
     this.compositeMat.uniforms.uOpaqueOutput.value = opts.opaqueOutput ? 1.0 : 0.0;
 

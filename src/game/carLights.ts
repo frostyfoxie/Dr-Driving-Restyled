@@ -346,45 +346,26 @@ export interface CarGroundLightRig {
 }
 
 /**
- * Lightweight zero-allocation ground illumination decals attached to each vehicle rig:
- * casts a compact, softly diffused warm-white wash ahead and short twin-side crimson wash when braking.
+ * Retired fake flat road-projection decal rig (kept as a lightweight no-op so callers stay safe).
+ * Vehicles now illuminate from their real body-mesh headlamp/taillamp optical slots and real
+ * 3D dynamic SpotLights rather than flat painted quads floating on the asphalt.
  */
 export function createCarGroundLightRig(
-  frontBumperZ: number,
-  rearBumperZ: number,
-  widthScale = 1.0
+  _frontBumperZ: number,
+  _rearBumperZ: number,
+  _widthScale = 1.0
 ): CarGroundLightRig {
   const shared = getSharedCarLightAssets();
   const group = new THREE.Group();
-
-  shared.headConeGeo.computeBoundingSphere();
-  shared.tailSpillGeo.computeBoundingSphere();
+  group.visible = false;
 
   const headMesh = new THREE.Mesh(shared.headConeGeo, shared.headConeMat);
-  headMesh.position.set(0, 0, frontBumperZ - 0.15);
-  headMesh.scale.set(widthScale, 1, 1);
   headMesh.visible = false;
-  headMesh.frustumCulled = true;
-  headMesh.renderOrder = 1;
-  group.add(headMesh);
-
-  const tailMesh = new THREE.Mesh(shared.tailSpillGeo, shared.tailSpillBrakeMat);
-  tailMesh.position.set(0, 0, rearBumperZ + 0.15);
-  tailMesh.scale.set(widthScale, 1, 1);
+  const tailMesh = new THREE.Mesh(shared.tailSpillGeo, shared.tailSpillMat);
   tailMesh.visible = false;
-  tailMesh.frustumCulled = true;
-  tailMesh.renderOrder = 1;
-  group.add(tailMesh);
 
-  const update = (headOn: boolean, _tailOn: boolean, braking: boolean, frontScaleZ = 1.0, rearScaleZ = 1.0) => {
-    headMesh.visible = headOn;
-    if (headOn) headMesh.scale.z = frontScaleZ;
-    // Red ground reflection glows ONLY while braking
-    tailMesh.visible = braking;
-    if (braking) {
-      if (tailMesh.material !== shared.tailSpillBrakeMat) tailMesh.material = shared.tailSpillBrakeMat;
-      tailMesh.scale.z = rearScaleZ;
-    }
+  const update = () => {
+    // Intentionally no-op: no fake road projection decals
   };
 
   return { group, headMesh, tailMesh, update };

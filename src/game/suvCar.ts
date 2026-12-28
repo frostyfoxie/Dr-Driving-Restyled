@@ -3,7 +3,12 @@ import { attachCarReflectShader, CarReflectUniforms, createCarReflectUniforms } 
 import { extractHoodGeometry } from './highPolyCars';
 import type { CarLightState } from './highPolyCars';
 import { loadImage, loadText } from './assetLoader';
-import { createCarGroundLightRig, getSharedCarLightAssets } from './carLights';
+import {
+  createCarLedMaterial,
+  createCarLedUniforms,
+  updateCarLedUniforms,
+  CarLedSpec,
+} from './carLedShader';
 import type { CarRigVisualState } from './carRigPhysics';
 
 const SUV_OBJ_URL = '/assets/cars/Suv_4x4.obj';
@@ -74,12 +79,6 @@ export interface SuvCarAssets {
   paintMatMirror: THREE.MeshPhysicalMaterial;
   glassMat: THREE.MeshPhysicalMaterial;
   glassMatMirror: THREE.MeshPhysicalMaterial;
-  frontLightMat: THREE.MeshPhysicalMaterial;
-  frontLightMatMirror: THREE.MeshPhysicalMaterial;
-  rearLightOffMat: THREE.MeshPhysicalMaterial;
-  rearLightOffMatMirror: THREE.MeshPhysicalMaterial;
-  rearLightOnMat: THREE.MeshPhysicalMaterial;
-  rearLightOnMatMirror: THREE.MeshPhysicalMaterial;
   wheelMat: THREE.MeshStandardMaterial;
   wheelMatMirror: THREE.MeshStandardMaterial;
   paintReflectUniforms: CarReflectUniforms;
@@ -422,58 +421,20 @@ export async function loadSuvCar(onTick?: () => void): Promise<SuvCarAssets> {
   glassMatMirror.side = THREE.DoubleSide;
   attachCarReflectShader(glassMatMirror, glassReflectUniforms, false);
 
-  // Front headlights (fluted glass lens with crisp clearcoat + soft DRL glow)
-  const frontLightMat = new THREE.MeshPhysicalMaterial({
-    color: 0xffffff,
-    map: lightsTex,
-    emissive: new THREE.Color(0xfff4d8),
-    emissiveMap: lightsTex,
-    emissiveIntensity: 0.32,
-    roughness: 0.14,
-    metalness: 0.18,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.06,
-    envMapIntensity: 1.25,
-    side: THREE.FrontSide,
-    depthWrite: true,
-  });
-  const frontLightMatMirror = frontLightMat.clone();
-  frontLightMatMirror.side = THREE.DoubleSide;
-
-  const sharedCarLights = getSharedCarLightAssets();
-
-  // Rear side taillights — crisp pixelated red LED matrix (unlit dark smoked glass unless braking)
-  const rearLightOffMat = new THREE.MeshPhysicalMaterial({
-    color: 0xffffff,
-    map: sharedCarLights.ledTailMap,
-    emissive: new THREE.Color(0x520402),
-    emissiveMap: sharedCarLights.ledTailEmissive,
-    emissiveIntensity: 0.04,
-    roughness: 0.16,
-    metalness: 0.12,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.07,
-    envMapIntensity: 1.05,
-    side: THREE.FrontSide,
-    depthWrite: true,
-  });
-  const rearLightOffMatMirror = rearLightOffMat.clone();
-  rearLightOffMatMirror.side = THREE.DoubleSide;
-
-  const rearLightOnMat = rearLightOffMat.clone();
-  rearLightOnMat.emissive = new THREE.Color(0xff180c);
-  rearLightOnMat.emissiveIntensity = 2.95;
-  const rearLightOnMatMirror = rearLightOnMat.clone();
-  rearLightOnMatMirror.side = THREE.DoubleSide;
-
-  // Crisp pixelated yellow/amber LED turn signals when taking turns
-  const rearTurnMat = rearLightOffMat.clone();
-  rearTurnMat.map = sharedCarLights.ledTurnMap;
-  rearTurnMat.emissiveMap = sharedCarLights.ledTurnEmissive;
-  rearTurnMat.emissive = new THREE.Color(0xffbb00);
-  rearTurnMat.emissiveIntensity = 3.6;
-  const rearTurnMatMirror = rearTurnMat.clone();
-  rearTurnMatMirror.side = THREE.DoubleSide;
+  const suvLedSpec: CarLedSpec = {
+    headFrontZ: 1.98,
+    headSpanX: 0.54,
+    headCenterY: 0.67,
+    headHalfH: 0.19,
+    tailMinX: 0.36,
+    tailMaxX: 0.76,
+    tailMinY: 0.74,
+    tailMaxY: 1.06,
+    hasFrontSignals: false,
+    sequentialTurn: true,
+    ledPitch: 60,
+  };
+  const rigLedMaterials: THREE.Material[] = [];
 
   // High-detail 6-spoke silver alloy + tire tread
   const wheelMat = new THREE.MeshStandardMaterial({
@@ -527,8 +488,17 @@ export async function loadSuvCar(onTick?: () => void): Promise<SuvCarAssets> {
       chassisGroup.add(glassMesh);
     }
 
+    const ledUniforms = createCarLedUniforms(suvLedSpec);
+    const frontMatN = createCarLedMaterial('headlight', ledUniforms, false);
+    const frontMatM = createCarLedMaterial('headlight', ledUniforms, true);
+    const tailLMatN = createCarLedMaterial('taillightL', ledUniforms, false);
+    const tailLMatM = createCarLedMaterial('taillightL', ledUniforms, true);
+    const tailRMatN = createCarLedMaterial('taillightR', ledUniforms, false);
+    const tailRMatM = createCarLedMaterial('taillightR', ledUniforms, true);
+    rigLedMaterials.push(frontMatN, frontMatM, tailLMatN, tailLMatM, tailRMatN, tailRMatM);
+
     const frontLightMesh = parsed.frontLightsGeo
-      ? new THREE.Mesh(parsed.frontLightsGeo, frontLightMat)
+      ? new THREE.Mesh(parsed.frontLightsGeo, frontMatN)
       : null;
     if (frontLightMesh) {
       frontLightMesh.frustumCulled = true;
@@ -536,23 +506,19 @@ export async function loadSuvCar(onTick?: () => void): Promise<SuvCarAssets> {
     }
 
     const rearLightLMesh = parsed.rearLightsGeo
-      ? new THREE.Mesh(parsed.rearLightsGeo, rearLightOffMat)
+      ? new THREE.Mesh(parsed.rearLightsGeo, tailLMatN)
       : null;
     if (rearLightLMesh) {
       rearLightLMesh.frustumCulled = true;
       chassisGroup.add(rearLightLMesh);
     }
     const rearLightRMesh = parsed.rearLightsRGeo
-      ? new THREE.Mesh(parsed.rearLightsRGeo, rearLightOffMat)
+      ? new THREE.Mesh(parsed.rearLightsRGeo, tailRMatN)
       : null;
     if (rearLightRMesh) {
       rearLightRMesh.frustumCulled = true;
       chassisGroup.add(rearLightRMesh);
     }
-
-    // Short diffused headlight ground wash & brake-only twin-side crimson wash (stays flat on road)
-    const groundLights = createCarGroundLightRig(2.18, -2.22, 1.02);
-    root.add(groundLights.group);
 
     const steerGroups: THREE.Group[] = [];
     const wheelGroups: THREE.Group[] = [];
@@ -591,9 +557,6 @@ export async function loadSuvCar(onTick?: () => void): Promise<SuvCarAssets> {
     let prevCast: boolean | null = null;
     let prevRecv: boolean | null = null;
     let prevHoodOnly: boolean | null = null;
-    let prevBrake = false;
-    let prevBlinkL = false;
-    let prevBlinkR = false;
 
     return {
       root,
@@ -620,17 +583,29 @@ export async function loadSuvCar(onTick?: () => void): Promise<SuvCarAssets> {
             for (let i = 0; i < wheelGroups.length; i++) wheelGroups[i].visible = false;
             if (hoodMesh) hoodMesh.visible = true;
           }
-          const headOn = !mirrored && (lights?.headlightsOn ?? isNightActive);
-          groundLights.update(headOn, false, false, 1.0);
           return;
         }
 
         const isBraking = lights ? lights.braking : braking;
-        const blinkL = Boolean(lights && lights.turnLeft && lights.blinkOn);
-        const blinkR = Boolean(lights && lights.turnRight && lights.blinkOn);
-        const headOn = !mirrored && (lights?.headlightsOn ?? isNightActive);
-        // Red taillights & red ground reflection glow ONLY during braking
-        const tailOn = !mirrored && isBraking;
+        const headOn = lights?.headlightsOn ?? isNightActive;
+        const drlLevel = lights?.drlLevel ?? (isNightActive ? 1.0 : 0.25);
+        const tailRun = lights?.tailRunLevel ?? (isNightActive ? 0.85 : 0.0);
+        const reverse = Boolean(lights?.reverse);
+        const blinkL = Boolean(lights?.turnLeft);
+        const blinkR = Boolean(lights?.turnRight);
+        const blinkPhase = lights?.blinkPhase ?? (lights?.blinkOn ? 0.25 : 0.75);
+
+        updateCarLedUniforms(ledUniforms, {
+          headOn,
+          flashLevel: lights?.flashLevel ?? 0,
+          drlLevel,
+          tailRun,
+          brake: isBraking,
+          reverse,
+          blinkL,
+          blinkR,
+          blinkPhase,
+        });
 
         if (prevHoodOnly !== false) {
           prevHoodOnly = false;
@@ -643,8 +618,6 @@ export async function loadSuvCar(onTick?: () => void): Promise<SuvCarAssets> {
           if (hoodMesh) hoodMesh.visible = false;
         }
 
-        groundLights.update(headOn, tailOn, isBraking, 0.58);
-
         const steerAngle = rig && rig.enabled ? rig.steerRad : 0;
         for (let i = 0; i < steerGroups.length; i++) {
           steerGroups[i].rotation.y = steerAngle;
@@ -656,19 +629,13 @@ export async function loadSuvCar(onTick?: () => void): Promise<SuvCarAssets> {
         if (
           prevMirrored === mirrored &&
           prevCast === castShadow &&
-          prevRecv === receiveShadow &&
-          prevBrake === isBraking &&
-          prevBlinkL === blinkL &&
-          prevBlinkR === blinkR
+          prevRecv === receiveShadow
         ) {
           return;
         }
         prevMirrored = mirrored;
         prevCast = castShadow;
         prevRecv = receiveShadow;
-        prevBrake = isBraking;
-        prevBlinkL = blinkL;
-        prevBlinkR = blinkR;
 
         bodyMesh.material = mirrored ? paintMatMirror : paintMat;
         bodyMesh.castShadow = false;
@@ -680,25 +647,17 @@ export async function loadSuvCar(onTick?: () => void): Promise<SuvCarAssets> {
           glassMesh.receiveShadow = false;
         }
         if (frontLightMesh) {
-          frontLightMesh.material = mirrored ? frontLightMatMirror : frontLightMat;
+          frontLightMesh.material = mirrored ? frontMatM : frontMatN;
           frontLightMesh.castShadow = false;
           frontLightMesh.receiveShadow = receiveShadow;
         }
         if (rearLightLMesh) {
-          rearLightLMesh.material = blinkL
-            ? mirrored ? rearTurnMatMirror : rearTurnMat
-            : isBraking
-            ? mirrored ? rearLightOnMatMirror : rearLightOnMat
-            : mirrored ? rearLightOffMatMirror : rearLightOffMat;
+          rearLightLMesh.material = mirrored ? tailLMatM : tailLMatN;
           rearLightLMesh.castShadow = false;
           rearLightLMesh.receiveShadow = receiveShadow;
         }
         if (rearLightRMesh) {
-          rearLightRMesh.material = blinkR
-            ? mirrored ? rearTurnMatMirror : rearTurnMat
-            : isBraking
-            ? mirrored ? rearLightOnMatMirror : rearLightOnMat
-            : mirrored ? rearLightOffMatMirror : rearLightOffMat;
+          rearLightRMesh.material = mirrored ? tailRMatM : tailRMatN;
           rearLightRMesh.castShadow = false;
           rearLightRMesh.receiveShadow = receiveShadow;
         }
@@ -738,16 +697,9 @@ export async function loadSuvCar(onTick?: () => void): Promise<SuvCarAssets> {
       paintMatMirror,
       glassMat,
       glassMatMirror,
-      frontLightMat,
-      frontLightMatMirror,
-      rearLightOffMat,
-      rearLightOffMatMirror,
-      rearLightOnMat,
-      rearLightOnMatMirror,
-      rearTurnMat,
-      rearTurnMatMirror,
       wheelMat,
       wheelMatMirror,
+      ...rigLedMaterials,
     ]) {
       m.dispose();
     }
@@ -761,12 +713,6 @@ export async function loadSuvCar(onTick?: () => void): Promise<SuvCarAssets> {
     paintMatMirror,
     glassMat,
     glassMatMirror,
-    frontLightMat,
-    frontLightMatMirror,
-    rearLightOffMat,
-    rearLightOffMatMirror,
-    rearLightOnMat,
-    rearLightOnMatMirror,
     wheelMat,
     wheelMatMirror,
     paintReflectUniforms,
@@ -781,14 +727,6 @@ export async function loadSuvCar(onTick?: () => void): Promise<SuvCarAssets> {
     },
     setNightMode: (isNight: boolean) => {
       isNightActive = isNight;
-      const headEm = isNight ? 2.15 : 0.32;
-      // Keep rear red LEDs dim/unlit when NOT braking even at night (only glow bright red on brakes!)
-      frontLightMat.emissiveIntensity = headEm;
-      frontLightMatMirror.emissiveIntensity = headEm;
-      rearLightOffMat.emissiveIntensity = 0.04;
-      rearLightOffMatMirror.emissiveIntensity = 0.04;
-      rearLightOffMat.emissive.set(0x520402);
-      rearLightOffMatMirror.emissive.set(0x520402);
     },
     createRig,
     applyAnisotropy,

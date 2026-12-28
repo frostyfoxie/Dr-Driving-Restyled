@@ -18,8 +18,8 @@ import {
 import { blocksForMission, Mission, MissionInfo, startFuel } from './mission';
 import { isInOpenWallGate } from './openWorld';
 import { JavaRandom } from './rng';
-import { SaveGame } from './save';
-import { MAX_TRAFFIC, TrafficCar } from './traffic';
+import { GraphicsMode, SaveGame } from './save';
+import { MAX_TRAFFIC, PlayerTrafficView, TrafficCar, TrafficUpdateContext } from './traffic';
 
 export const MODE_STARTING = 2;
 export const MODE_PLAYING = 3;
@@ -248,6 +248,35 @@ export class World {
   bumpPitchImpulse = 0;
   bumpHeaveImpulse = 0;
 
+  // Player high-beam flash / dipper state & smart traffic environment context
+  flashLevel = 0;
+  flashTimer = 0;
+  flashHeld = false;
+  isNightContext = false;
+  rightDriverContext = false;
+  private elapsedClock = 0;
+  private flashSignalCooldown = 0;
+  private hornSignalCooldown = 0;
+  private trafficTarget = 16;
+  private openTrafficTimer = 0;
+  private pvScratch: PlayerTrafficView = {
+    circleCur: [],
+    cx: 0,
+    cy: 0,
+    angle: 0,
+    vx: 0,
+    vy: 0,
+    speed: 0,
+    blinker: 0,
+    braking: false,
+  };
+  private ctxScratch: TrafficUpdateContext = {
+    openWorld: false,
+    isNight: false,
+    rightDriver: false,
+    elapsed: 0,
+  };
+
   constructor(carMode: number, seed?: number) {
     this.carMode = carMode;
     this.rng = seed !== undefined ? new JavaRandom(seed) : JavaRandom.fromEntropy();
@@ -337,6 +366,13 @@ export class World {
     this.bumpRollImpulse = 0;
     this.bumpPitchImpulse = 0;
     this.bumpHeaveImpulse = 0;
+    this.flashLevel = 0;
+    this.flashTimer = 0;
+    this.flashHeld = false;
+    this.flashSignalCooldown = 0;
+    this.hornSignalCooldown = 0;
+    this.openTrafficTimer = 0;
+    this.rightDriverContext = save.rightDriver;
 
     if (this.mission === Mission.Truck) {
       this.carMode = TRUCK_CAR;
@@ -405,8 +441,57 @@ export class World {
     this.relDirNext = 0;
     if (this.mission === Mission.OpenWorld) {
       for (const b of this.barricades) b.active = false;
+      this.findNextMission(save);
+      this.seedInitialOpenWorldTraffic(save);
+      return;
     }
     this.findNextMission(save);
+  }
+
+  /** Scales surrounding traffic count per graphics mode: dense in smooth, balanced, manageable in ultra. */
+  setGraphicsTrafficTarget(mode: GraphicsMode): void {
+    this.trafficTarget = mode === 'smooth' ? 22 : mode === 'balanced' ? 16 : 12;
+  }
+
+  private playerTrafficView(): PlayerTrafficView {
+    const pv = this.pvScratch;
+    pv.circleCur = this.player.circleCur;
+    pv.cx = this.player.cx;
+    pv.cy = this.player.cy;
+    pv.angle = this.player.angle;
+    pv.vx = this.player.v.x;
+    pv.vy = this.player.v.y;
+    pv.speed = this.speed;
+    pv.blinker = this.blinker;
+    pv.braking = this.player.braking;
+    return pv;
+  }
+
+  /** Alerts traffic ahead/nearby when the player blows the horn so they signal and yield lane. */
+  triggerHorn(): void {
+    if (this.hornSignalCooldown > 0) return;
+    this.hornSignalCooldown = 0.35;
+    const p = this.player;
+    const fx = Math.sin(DEG2RAD * p.angle);
+    const fy = -Math.cos(DEG2RAD * p.angle);
+    const pv = this.playerTrafficView();
+    for (let i = 0; i < this.cars.length; i++) {
+      this.cars[i].reactToPlayerSignal(p.cx, p.cy, fx, fy, 'horn', this.cars, pv);
+    }
+  }
+
+  /** Fires a crisp realistic double high-beam flash and asks vehicles ahead to let the player overtake. */
+  triggerHighBeamFlash(): void {
+    this.flashTimer = 0.56;
+    if (this.flashSignalCooldown > 0) return;
+    this.flashSignalCooldown = 0.45;
+    const p = this.player;
+    const fx = Math.sin(DEG2RAD * p.angle);
+    const fy = -Math.cos(DEG2RAD * p.angle);
+    const pv = this.playerTrafficView();
+    for (let i = 0; i < this.cars.length; i++) {
+      this.cars[i].reactToPlayerSignal(p.cx, p.cy, fx, fy, 'flash', this.cars, pv);
+    }
   }
 
   findNextMission(save: SaveGame): void {
@@ -822,9 +907,43 @@ export class World {
       this.player.wheelAngle = 0;
     }
 
+    this.elapsedClock += dt;
+    if (this.flashSignalCooldown > 0) this.flashSignalCooldown -= dt;
+    if (this.hornSignalCooldown > 0) this.hornSignalCooldown -= dt;
+    if (this.flashTimer > 0) {
+      this.flashTimer -= dt;
+      const rem = this.flashTimer;
+      const onWin = rem > 0.34 || (rem > 0.02 && rem < 0.22);
+      this.flashLevel = onWin ? 1.0 : this.flashHeld ? 1.0 : 0.0;
+      if (this.flashTimer <= 0) this.flashTimer = 0;
+    } else {
+      this.flashLevel = this.flashHeld ? 1.0 : 0.0;
+      // Continuously nudge cars ahead while holding high-beam flash
+      if (this.flashHeld && this.flashSignalCooldown <= 0 && gameMode === MODE_PLAYING) {
+        this.flashSignalCooldown = 0.9;
+        const fx = Math.sin(DEG2RAD * this.player.angle);
+        const fy = -Math.cos(DEG2RAD * this.player.angle);
+        const pv = this.playerTrafficView();
+        for (let i = 0; i < this.cars.length; i++) {
+          this.cars[i].reactToPlayerSignal(this.player.cx, this.player.cy, fx, fy, 'flash', this.cars, pv);
+        }
+      }
+    }
+
     if (gameMode !== MODE_STARTING) {
-      for (const c of this.cars) {
-        if (c.visible) c.update(dt, this.player, this.barricades, this.cars);
+      const pv = this.playerTrafficView();
+      const ctx = this.ctxScratch;
+      ctx.openWorld = isOpen;
+      ctx.isNight = this.isNightContext;
+      ctx.rightDriver = this.rightDriverContext;
+      ctx.elapsed = this.elapsedClock;
+      for (let i = 0; i < this.cars.length; i++) {
+        if (this.cars[i].visible) {
+          this.cars[i].update(dt, pv, this.barricades, this.cars, ctx);
+        }
+      }
+      if (isOpen && gameMode === MODE_PLAYING) {
+        this.updateOpenWorldTraffic(dt);
       }
     }
 
@@ -882,41 +1001,196 @@ export class World {
       const penY = ady - limitY;
       if (penX < penY) {
         p.x = gx + Math.sign(dx) * limitX;
-        p.v.x *= -0.25;
-        this.bumpRollImpulse = -Math.sign(dx) * 0.10;
+        p.v.x *= -0.18;
+        p.v.y *= 0.90;
+        this.bumpRollImpulse = -Math.sign(dx) * 0.09;
       } else {
         p.y = gy + Math.sign(dy) * limitY;
-        p.v.y *= -0.25;
-        this.bumpPitchImpulse = 0.08;
+        p.v.y *= -0.18;
+        p.v.x *= 0.90;
+        this.bumpPitchImpulse = 0.07;
       }
-      this.bumpHeaveImpulse = -0.05;
+      this.bumpHeaveImpulse = -0.04;
       this.bumpEventId += 1;
-      p.v.scale(0.84);
       p.moveTo();
     }
-    for (const c of this.cars) {
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
       if (!c.visible || !this.circlesHit(c.rec)) continue;
-      const ox = p.x - c.rec.c.x;
-      const oy = p.y - c.rec.c.y;
+      // Use car center (cx/cy) vs traffic rect center for clean minimum-translation-vector separation
+      const ox = p.cx - c.rec.c.x;
+      const oy = p.cy - c.rec.c.y;
+      const distLen = Math.hypot(ox, oy) || 1;
       const nx = ox / Math.max(c.rec.hx, 0.5);
       const ny = oy / Math.max(c.rec.hy, 0.5);
+      const pWeight = c.parked ? 0.95 : 0.58;
+      const cWeight = c.parked ? 0.05 : 0.52;
+
+      let pushX = 0;
+      let pushY = 0;
+      let impVx = 0;
+      let impVy = 0;
+
       if (Math.abs(nx) > Math.abs(ny)) {
-        const push = (c.rec.hx + p.halfWidth + 0.1) - Math.abs(ox);
-        if (push > 0) p.x += Math.sign(ox || 1) * push * 0.55;
-        p.v.x *= -0.2;
-        this.bumpRollImpulse = Math.sign(ox || 1) * 0.12;
+        const sgn = Math.sign(ox || (dx >= 0 ? 1 : -1));
+        const pen = Math.max(0.28, c.rec.hx + p.halfWidth + 0.36 - Math.abs(ox));
+        p.x += sgn * pen * pWeight;
+        pushX = -sgn * pen * cWeight;
+        const relVx = p.v.x - c.v.x;
+        if (relVx * sgn < 0) {
+          impVx = clamp(relVx * 0.56, -8.5, 8.5);
+          p.v.x = p.v.x * 0.38 + sgn * Math.min(2.6, Math.abs(relVx) * 0.25);
+        } else {
+          p.v.x += sgn * 1.1;
+        }
+        p.v.y *= 0.92;
+        if (c.hitCooldown <= 0) {
+          this.bumpRollImpulse = sgn * 0.11;
+          this.bumpHeaveImpulse = -0.05;
+          this.bumpEventId += 1;
+        }
       } else {
-        const push = (c.rec.hy + p.halfWidth + 0.1) - Math.abs(oy);
-        if (push > 0) p.y += Math.sign(oy || 1) * push * 0.55;
-        p.v.y *= -0.2;
-        this.bumpPitchImpulse = 0.10;
+        const sgn = Math.sign(oy || (dy >= 0 ? 1 : -1));
+        const pen = Math.max(0.28, c.rec.hy + p.halfWidth + 0.36 - Math.abs(oy));
+        p.y += sgn * pen * pWeight;
+        pushY = -sgn * pen * cWeight;
+        const relVy = p.v.y - c.v.y;
+        if (relVy * sgn < 0) {
+          impVy = clamp(relVy * 0.56, -8.5, 8.5);
+          p.v.y = p.v.y * 0.38 + sgn * Math.min(2.6, Math.abs(relVy) * 0.25);
+        } else {
+          p.v.y += sgn * 1.1;
+        }
+        p.v.x *= 0.92;
+        if (c.hitCooldown <= 0) {
+          this.bumpPitchImpulse = 0.09;
+          this.bumpHeaveImpulse = -0.05;
+          this.bumpEventId += 1;
+        }
       }
-      this.bumpHeaveImpulse = -0.06;
-      this.bumpEventId += 1;
-      p.v.scale(0.82);
+
+      // Gently guard normal direction if vector was nearly degenerate
+      if (distLen < 0.05) {
+        p.x += 0.35;
+        pushX -= 0.35;
+      }
+
+      c.applyBumpImpulse(impVx, impVy, pushX, pushY);
       p.moveTo();
     }
     this.speed = p.v.len();
+  }
+
+  private seedInitialOpenWorldTraffic(save: SaveGame): void {
+    const rd = save.rightDriver;
+    this.rightDriverContext = rd;
+    let placed = 0;
+    for (let attempt = 0; attempt < 90 && placed < this.trafficTarget; attempt++) {
+      if (this.trySpawnOpenWorldCar(rd, attempt < 6 ? 1.0 : 0.0)) placed++;
+    }
+  }
+
+  private updateOpenWorldTraffic(dt: number): void {
+    const px = this.player.cx;
+    const py = this.player.cy;
+    let active = 0;
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
+      if (!c.visible) continue;
+      const dist = Math.hypot(c.rec.c.x - px, c.rec.c.y - py);
+      if (dist > 225.0) {
+        c.visible = false;
+      } else {
+        active++;
+      }
+    }
+
+    this.openTrafficTimer -= dt;
+    if (this.openTrafficTimer > 0) return;
+    this.openTrafficTimer = 0.22;
+
+    if (active < this.trafficTarget) {
+      const burst = Math.min(3, this.trafficTarget - active);
+      for (let b = 0; b < burst; b++) {
+        this.trySpawnOpenWorldCar(this.rightDriverContext, 0);
+      }
+    }
+  }
+
+  private trySpawnOpenWorldCar(rd: boolean, nearBias: number): boolean {
+    const slot = this.cars.findIndex((c) => !c.visible);
+    if (slot === -1) return false;
+    const pCellX = this.player.cellX;
+    const pCellY = this.player.cellY;
+    const px = this.player.cx;
+    const py = this.player.cy;
+    const pDir = new GridDir(
+      Math.round(Math.sin(DEG2RAD * this.player.angle)),
+      Math.round(-Math.cos(DEG2RAD * this.player.angle))
+    );
+    const pDirIdx = pDir.index();
+
+    // Pick a nearby block cell (mostly ahead/beside player, some behind so faster cars arrive organically)
+    const ringRoll = this.rng.nextFloat();
+    let cx = pCellX;
+    let cy = pCellY;
+    if (nearBias > 0.5 || ringRoll < 0.55) {
+      cx = pCellX + this.rng.nextIntBound(3) - 1;
+      cy = pCellY + this.rng.nextIntBound(3) - 1;
+    } else if (ringRoll < 0.85) {
+      cx = pCellX + pDir.x + (this.rng.nextIntBound(3) - 1);
+      cy = pCellY + pDir.y + (this.rng.nextIntBound(3) - 1);
+    } else {
+      cx = pCellX - pDir.x;
+      cy = pCellY - pDir.y;
+    }
+
+    // Bias ~70% along/against the player's road axis so streets feel active and purposeful
+    const dir = new GridDir();
+    const axisRoll = this.rng.nextFloat();
+    if (axisRoll < 0.45) {
+      dir.setIndex(pDirIdx);
+    } else if (axisRoll < 0.7) {
+      dir.setIndex((pDirIdx + 2) & 3);
+    } else {
+      dir.setIndex((pDirIdx + (axisRoll < 0.85 ? 1 : 3)) & 3);
+    }
+
+    // Keep spawns on mid-road segments, well clear of intersection aprons
+    const offset = 30.0 + this.rng.nextFloat() * 74.0;
+    const lane = this.rng.nextIntBound(3);
+    const parked = lane === 2 && this.rng.nextFloat() < 0.14 && offset > 36 && offset < 98;
+
+    const side = rd ? -1.0 : 1.0;
+    const laneOff = lane * 3.2 + 1.6;
+    const sx = cx * BLOCK + dir.x * offset - dir.y * laneOff * side;
+    const sy = cy * BLOCK + dir.y * offset + dir.x * laneOff * side;
+
+    const pdx = sx - px;
+    const pdy = sy - py;
+    const dSq = pdx * pdx + pdy * pdy;
+    if (dSq < 28.0 * 28.0 || dSq > 205.0 * 205.0) return false;
+
+    for (let i = 0; i < this.cars.length; i++) {
+      const o = this.cars[i];
+      if (!o.visible) continue;
+      if (Math.abs(o.rec.c.x - sx) < 8.0 && Math.abs(o.rec.c.y - sy) < 10.0) return false;
+    }
+
+    const trafficPool = Math.max(1, PLAYER_CARS - 1);
+    let k = this.rng.nextIntBound(trafficPool);
+    if (this.carMode < PLAYER_CARS && k >= this.carMode) k += 1;
+    k = Math.max(0, Math.min(PLAYER_CARS - 1, k));
+
+    const baseVmax = lane === 0 ? 44 : lane === 1 ? 34 : 26;
+    const initKmh = parked ? 0 : baseVmax * (0.58 + this.rng.nextFloat() * 0.34);
+    const accel = parked ? 0 : 8 + this.rng.nextFloat() * 6;
+    const hazard = parked && this.rng.nextFloat() < 0.4;
+    this.cars[slot].set(slot, k, cx, cy, dir, offset, lane, accel, initKmh, parked ? 0 : baseVmax, rd, {
+      parked,
+      hazard,
+    });
+    return true;
   }
 
   private addCars(

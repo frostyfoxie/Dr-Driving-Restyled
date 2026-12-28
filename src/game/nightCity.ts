@@ -384,7 +384,9 @@ export class NightLightRig {
   private spotInts: number[] = new Array(LAMP_SPOT_COUNT).fill(0);
   private headLeft: THREE.SpotLight;
   private headRight: THREE.SpotLight;
+  private highFlashSpot: THREE.SpotLight;
   private headInt = 0;
+  private flashInt = 0;
   private ranked: RankedLamp[] = Array.from({ length: LAMP_SPOT_COUNT }, () => ({
     tx: 0,
     tz: 0,
@@ -419,6 +421,13 @@ export class NightLightRig {
     this.headRight.visible = false;
     scene.add(this.headRight);
     scene.add(this.headRight.target);
+
+    // Wide, long-range crisp 6000K high-beam flash (zero shadow cost, toggled via intensity=0)
+    this.highFlashSpot = new THREE.SpotLight(0xf0f6ff, 0, 88, Math.PI * 0.34, 0.85, 1.25);
+    this.highFlashSpot.castShadow = false;
+    this.highFlashSpot.visible = false;
+    scene.add(this.highFlashSpot);
+    scene.add(this.highFlashSpot.target);
   }
 
   setActive(active: boolean): void {
@@ -427,6 +436,7 @@ export class NightLightRig {
     }
     this.headLeft.visible = active;
     this.headRight.visible = active;
+    this.highFlashSpot.visible = active;
   }
 
   setMirrorPass(isMirror: boolean): void {
@@ -436,6 +446,7 @@ export class NightLightRig {
     const h = isMirror ? 0 : this.headInt;
     this.headLeft.intensity = h;
     this.headRight.intensity = h;
+    this.highFlashSpot.intensity = isMirror ? 0 : this.flashInt;
   }
 
   update(
@@ -446,7 +457,11 @@ export class NightLightRig {
     cellY: number,
     _braking: boolean,
     inCockpit: boolean,
-    elapsedSec = 0
+    elapsedSec = 0,
+    headSlotX = 0.68,
+    headSlotY = 0.72,
+    headSlotZ = 2.02,
+    flashLevel = 0
   ): void {
     for (let i = 0; i < LAMP_SPOT_COUNT; i++) this.ranked[i].distSq = Infinity;
 
@@ -520,27 +535,39 @@ export class NightLightRig {
       }
     }
 
-    // Headlight SpotLights: full reach in interior camera, compact crisp reach in exterior camera
-    const tgtDist = inCockpit ? 15.0 : 9.8;
-    const beamDist = inCockpit ? 36 : 22;
-    const beamInt = inCockpit ? 14.5 : 11.5;
+    // Headlight SpotLights: cast genuine light onto real 3D asphalt/walls from the car's actual headlamp slots
+    const fl = Math.max(0, Math.min(1, flashLevel));
+    const tgtDist = (inCockpit ? 19.0 : 14.5) + fl * 16.0;
+    const beamDist = (inCockpit ? 42 : 30) + fl * 32.0;
+    const beamInt = (inCockpit ? 18.0 : 15.0) + fl * 18.0;
     this.headInt = beamInt;
-    const headBaseX = px + fx * 2.02;
-    const headBaseZ = pz + fz * 2.02;
+    const headBaseX = px + fx * headSlotZ;
+    const headBaseZ = pz + fz * headSlotZ;
     const headTgtX = px + fx * tgtDist;
     const headTgtZ = pz + fz * tgtDist;
 
     this.headLeft.intensity = beamInt;
     this.headLeft.distance = beamDist;
-    this.headLeft.position.set(headBaseX - rx * 0.72, 0.90, headBaseZ - rz * 0.72);
-    this.headLeft.target.position.set(headTgtX - rx * (inCockpit ? 2.15 : 1.75), 0.0, headTgtZ - rz * (inCockpit ? 2.15 : 1.75));
+    this.headLeft.angle = Math.PI * (0.42 + fl * 0.06);
+    this.headLeft.position.set(headBaseX - rx * headSlotX, headSlotY, headBaseZ - rz * headSlotX);
+    this.headLeft.target.position.set(headTgtX - rx * (inCockpit ? 2.2 : 1.85), 0.0, headTgtZ - rz * (inCockpit ? 2.2 : 1.85));
     this.headLeft.target.updateMatrixWorld();
 
     this.headRight.intensity = beamInt;
     this.headRight.distance = beamDist;
-    this.headRight.position.set(headBaseX + rx * 0.72, 0.90, headBaseZ + rz * 0.72);
-    this.headRight.target.position.set(headTgtX + rx * (inCockpit ? 2.15 : 1.75), 0.0, headTgtZ + rz * (inCockpit ? 2.15 : 1.75));
+    this.headRight.angle = Math.PI * (0.42 + fl * 0.06);
+    this.headRight.position.set(headBaseX + rx * headSlotX, headSlotY, headBaseZ + rz * headSlotX);
+    this.headRight.target.position.set(headTgtX + rx * (inCockpit ? 2.2 : 1.85), 0.0, headTgtZ + rz * (inCockpit ? 2.2 : 1.85));
     this.headRight.target.updateMatrixWorld();
+
+    // Bright wide high-beam flash illuminating full road width & far signage/buildings ahead
+    this.flashInt = fl * 52.0;
+    this.highFlashSpot.intensity = this.flashInt;
+    if (fl > 0.01) {
+      this.highFlashSpot.position.set(headBaseX, headSlotY + 0.14, headBaseZ);
+      this.highFlashSpot.target.position.set(px + fx * 38.0, 0.35, pz + fz * 38.0);
+      this.highFlashSpot.target.updateMatrixWorld();
+    }
   }
 
   dispose(scene: THREE.Scene): void {
@@ -555,5 +582,8 @@ export class NightLightRig {
     scene.remove(this.headRight);
     scene.remove(this.headRight.target);
     this.headRight.dispose();
+    scene.remove(this.highFlashSpot);
+    scene.remove(this.highFlashSpot.target);
+    this.highFlashSpot.dispose();
   }
 }

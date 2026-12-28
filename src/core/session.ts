@@ -24,6 +24,8 @@ export interface SessionInput {
   steer: number;
   wheelHeld: boolean;
   horn: boolean;
+  flash?: boolean;
+  flashHeld?: boolean;
   blinkerLeft: boolean;
   blinkerRight: boolean;
   hazard: boolean;
@@ -37,6 +39,7 @@ export interface SessionInput {
 
 export type SessionEvent =
   | { type: 'horn' }
+  | { type: 'flash' }
   | { type: 'brakeSound' }
   | { type: 'crash' }
   | { type: 'coin' }
@@ -100,12 +103,21 @@ export class Session {
   }
 
   private moveObjects(dt: number, input: SessionInput, save: SaveGame, ev: SessionEvent[]): void {
-    if (input.horn) ev.push({ type: 'horn' });
+    const w = this.world;
+    w.rightDriverContext = save.rightDriver;
+    w.flashHeld = Boolean(input.flashHeld);
+    if (input.horn) {
+      w.triggerHorn();
+      ev.push({ type: 'horn' });
+    }
+    if (input.flash) {
+      w.triggerHighBeamFlash();
+      ev.push({ type: 'flash' });
+    }
     if (input.camera) {
       this.cameraMode += 1;
       if (this.cameraMode > 4) this.cameraMode = 2;
     }
-    const w = this.world;
     if (input.hazard) {
       w.emergency = !w.emergency;
     }

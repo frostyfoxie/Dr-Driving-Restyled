@@ -157,3 +157,30 @@ export async function loadOptionalText(url: string, retries = 3): Promise<string
     return null;
   });
 }
+
+export async function loadOptionalArrayBuffer(url: string, retries = 3): Promise<ArrayBuffer | null> {
+  return withConcurrencyLimit(async () => {
+    for (let attempt = 0; attempt < retries; attempt++) {
+      const attemptUrl = appendRetryParam(url, attempt);
+      try {
+        const res = await fetch(attemptUrl, attempt > 0 ? { cache: 'reload' } : undefined);
+        if (res.status === 404) return null;
+        if (!res.ok) {
+          if (res.status < 500) return null;
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const buf = await res.arrayBuffer();
+        if (buf.byteLength < 12) return null;
+        // Guard against Vite SPA fallback returning HTML instead of a binary GLB ('glTF' magic = 0x46546c67)
+        const magic = new DataView(buf).getUint32(0, true);
+        if (magic !== 0x46546c67) return null;
+        return buf;
+      } catch {
+        if (attempt < retries - 1) {
+          await new Promise((r) => setTimeout(r, 150 * (attempt + 1)));
+        }
+      }
+    }
+    return null;
+  });
+}

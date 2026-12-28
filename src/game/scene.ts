@@ -7,7 +7,8 @@ import {
   PlayerPose,
   WorldPoseSnapshot,
 } from '../core/renderPose';
-import { World } from '../core/world';
+import { GraphicsMode } from '../core/save';
+import { GEAR_R, World } from '../core/world';
 import { Assets } from './assets';
 import { Gfx } from './gfx';
 import { CarEnvProbe } from './carReflectShader';
@@ -19,7 +20,6 @@ import { BentleyCarRig } from './bentleyCar';
 import { CarLightState, HighPolyCarRig } from './highPolyCars';
 import { NightLightRig } from './nightCity';
 import { SuvCarRig } from './suvCar';
-import { getSharedCarLightAssets } from './carLights';
 import {
   CameraRigDynamics,
   CarChassisDynamics,
@@ -41,8 +41,20 @@ const _carSphere = new THREE.Sphere(new THREE.Vector3(), 4.8);
 const _tileSphere = new THREE.Sphere(new THREE.Vector3(), 106);
 const _tileGroundSphere = new THREE.Sphere(new THREE.Vector3(), 100);
 const COCKPIT_EYE_LIFT = [0.06, 0.08, 0.05, 0.04, 0.08, 0.08, 0.08, 0.04, 0.06];
-const SHADOW_TEXEL = (44 * 2) / 2048;
-const TILE_SHADOW_REACH = 44 + 72;
+// Measured real headlamp slot positions [halfWidthX, heightY, frontZ] in car-local meters per car kind (0..8)
+const CAR_HEADLIGHT_EMITTERS: readonly [number, number, number][] = [
+  [0.56, 0.67, 1.98], // 0: SUV 4x4
+  [0.66, 0.63, 2.18], // 1: Bentley Mulsanne
+  [0.72, 0.70, 2.34], // 2: Mercedes 300
+  [0.62, 0.63, 2.24], // 3: Mercedes 560
+  [0.62, 0.56, 2.12], // 4: Mustang
+  [0.64, 0.82, 2.08], // 5: Jeep
+  [0.58, 0.49, 1.93], // 6: Cobra
+  [0.64, 0.55, 2.05], // 7: Audi R8
+  [0.58, 1.18, 2.81], // 8: Brabus G63 6x6
+];
+const SHADOW_EXTENT = 44;
+const TILE_SHADOW_REACH = SHADOW_EXTENT + 72;
 
 export interface RenderInterpState {
   prev: WorldPoseSnapshot;
@@ -91,7 +103,11 @@ export class SceneRenderer {
   private envCache = new Map<LightingMood, THREE.Texture>();
   private garageEnv: THREE.Texture;
   private mood: LightingMood = 'sunset';
+  private graphicsMode: GraphicsMode = 'balanced';
+  private currentShadowSize = 1024;
+  private glCleared = false;
   private elapsed = 0;
+  private lastElapsedMs = 0;
   private nightRig: NightLightRig;
 
   private envMats: THREE.Material[] = [];
@@ -144,13 +160,13 @@ export class SceneRenderer {
     this.renderer.toneMapping = THREE.AgXToneMapping;
     this.renderer.toneMappingExposure = MOOD_PRESETS[this.mood].exposure;
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.setClearColor(0x000000, 0);
     this.post = new CinematicPost(this.renderer, this.isSoftwareGl);
 
     // Enable crisp grazing-angle anisotropic filtering across all colour + PBR maps
-    this.a.applyAnisotropy(this.renderer.capabilities.getMaxAnisotropy());
+    this.a.applyAnisotropy(Math.min(this.renderer.capabilities.getMaxAnisotropy(), 4));
 
     // Horizon-matched atmospheric fog
     const initial = MOOD_PRESETS[this.mood];
@@ -164,9 +180,9 @@ export class SceneRenderer {
     // 3-point outdoor PBR lighting rig: warm key sun/moon, sky/ground hemisphere, cool rim/fill
     this.sunLight = new THREE.DirectionalLight(initial.sunColor, initial.sunIntensity);
     this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.width = 2048;
-    this.sunLight.shadow.mapSize.height = 2048;
-    const shadowExtent = 44;
+    this.sunLight.shadow.mapSize.width = this.currentShadowSize;
+    this.sunLight.shadow.mapSize.height = this.currentShadowSize;
+    const shadowExtent = SHADOW_EXTENT;
     this.sunLight.shadow.camera.left = -shadowExtent;
     this.sunLight.shadow.camera.right = shadowExtent;
     this.sunLight.shadow.camera.top = shadowExtent;
@@ -518,8 +534,12 @@ export class SceneRenderer {
     this.garageEnv = createGarageStudioEnvMap(this.renderer);
     this.setLiveReflections(false);
 
-    // Apply initial PMREM environment & lighting mood
+    // Apply initial PMREM environment, lighting mood, and balanced graphics profile
     this.applyMood(this.mood);
+    this.applyGraphicsMode();
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
   }
 
   setCarColor(kind: number, hex: string | null): void {
@@ -570,6 +590,84 @@ export class SceneRenderer {
 
   setSmokeEnabled(enabled: boolean): void {
     this.smokeSystem.setEnabled(enabled);
+  }
+
+  getGraphicsMode(): GraphicsMode {
+    return this.graphicsMode;
+  }
+
+  setGraphicsMode(mode: GraphicsMode): void {
+    if (this.graphicsMode === mode) return;
+    this.graphicsMode = mode;
+    this.applyGraphicsMode();
+  }
+
+  getEffectiveDpr(dpr: number): number {
+    if (this.isSoftwareGl) return 1;
+    if (this.graphicsMode === 'smooth') return Math.min(dpr, 0.85);
+    if (this.graphicsMode === 'balanced') return Math.min(dpr, 1.15);
+    return Math.min(dpr, 1.5);
+  }
+
+  private applyPomScale(): void {
+    const u = this.a.romanDistrict.envGlobals.uPomActive;
+    if (this.mood === 'night' || this.graphicsMode === 'smooth') {
+      u.value = 0.0;
+    } else if (this.graphicsMode === 'balanced') {
+      u.value = 0.65;
+    } else {
+      u.value = 1.0;
+    }
+  }
+
+  private applyGraphicsMode(): void {
+    const mode = this.graphicsMode;
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+
+    const wantShadows = !this.isSoftwareGl && mode !== 'smooth';
+    const wantShadowType = mode === 'ultra' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    const wantShadowSize = mode === 'ultra' ? 2048 : 1024;
+
+    const shadowChanged =
+      this.renderer.shadowMap.enabled !== wantShadows ||
+      this.renderer.shadowMap.type !== wantShadowType ||
+      this.currentShadowSize !== wantShadowSize;
+
+    this.renderer.shadowMap.enabled = wantShadows;
+    this.renderer.shadowMap.type = wantShadowType;
+    this.sunLight.castShadow = wantShadows;
+
+    if (shadowChanged) {
+      this.currentShadowSize = wantShadowSize;
+      this.sunLight.shadow.mapSize.width = wantShadowSize;
+      this.sunLight.shadow.mapSize.height = wantShadowSize;
+      if (this.sunLight.shadow.map) {
+        this.sunLight.shadow.map.dispose();
+        this.sunLight.shadow.map = null;
+      }
+      this.shadowDirty = true;
+      this.lastShadowSig = 0;
+    }
+
+    if (mode !== 'smooth') {
+      this.post.setQuality(mode);
+    }
+
+    const targetAniso =
+      mode === 'smooth' ? Math.min(maxAniso, 2) :
+      mode === 'balanced' ? Math.min(maxAniso, 4) :
+      Math.min(maxAniso, 8);
+    this.a.applyAnisotropy(targetAniso);
+
+    this.carEnvProbe.setFaceInterval(mode === 'smooth' ? 16 : mode === 'balanced' ? 8 : 4);
+    this.applyPomScale();
+  }
+
+  private advanceElapsed(): void {
+    const now = performance.now();
+    const dt = this.lastElapsedMs > 0 ? Math.min(0.05, Math.max(0.001, (now - this.lastElapsedMs) / 1000)) : 1 / 60;
+    this.lastElapsedMs = now;
+    this.elapsed += dt;
   }
 
   resetCameraRig(w?: World): void {
@@ -662,15 +760,17 @@ export class SceneRenderer {
     this.scene.environmentIntensity = p.envIntensity;
     this.carEnvProbe.applyMood(mood);
     applyEnvGlobalMood(this.a.romanDistrict.envGlobals, mood);
+    this.applyPomScale();
     this.shadowDirty = true;
   }
 
   resize(width: number, height: number, dpr: number): void {
-    // Cap WebGL 3D DPR at 1.4x on Retina/4K displays to prevent GPU fragment bottlenecks (HUD stays crisp at full DPR)
-    const effectiveDpr = this.isSoftwareGl ? 1 : Math.min(dpr, 1.4);
+    const effectiveDpr = this.getEffectiveDpr(dpr);
     this.renderer.setPixelRatio(effectiveDpr);
     this.renderer.setSize(width, height, false);
-    this.post.resize(this.renderer.domElement.width, this.renderer.domElement.height);
+    if (this.graphicsMode !== 'smooth') {
+      this.post.resize(this.renderer.domElement.width, this.renderer.domElement.height);
+    }
   }
 
   private resetScene(mirrored = false): void {
@@ -830,29 +930,6 @@ export class SceneRenderer {
     if (braking && lg) {
       this.drawMesh(lg, lm, cx, 0, cz, yawDeg, 1, 1, 1, 0, false, false);
     }
-    if (this.mood === 'night' && !mirrored) {
-      const sharedLights = getSharedCarLightAssets();
-      const headOn = Boolean(lights?.headlightsOn);
-      if (headOn) {
-        this.drawMesh(sharedLights.headConeGeo, sharedLights.headConeMat, cx, 0, cz, yawDeg, 1.0, 1, 0.58, 0, false, false);
-      }
-      if (braking) {
-        this.drawMesh(
-          sharedLights.tailSpillGeo,
-          sharedLights.tailSpillBrakeMat,
-          cx,
-          0,
-          cz,
-          yawDeg,
-          1.0,
-          1,
-          1.0,
-          0,
-          false,
-          false
-        );
-      }
-    }
     this.drawWheels(cx, cz, yawDeg, wheelH, front, back, ratio, spinDeg, mirrored);
   }
 
@@ -878,6 +955,7 @@ export class SceneRenderer {
   }
 
   clear(): void {
+    if (this.glCleared) return;
     const dpr = this.renderer.getPixelRatio();
     const w = this.renderer.domElement.width;
     const h = this.renderer.domElement.height;
@@ -885,6 +963,7 @@ export class SceneRenderer {
     this.renderer.setViewport(0, 0, w / dpr, h / dpr);
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.clear(true, true, true);
+    this.glCleared = true;
   }
 
   private makeCam(
@@ -899,8 +978,13 @@ export class SceneRenderer {
     const cam = this.camera;
     cam.fov = fov;
     cam.near = near;
-    // Cap far plane to the visible fog horizon so geometry beyond fog is culled automatically
-    cam.far = Math.min(far, this.mood === 'night' ? 205 : 310);
+    const isNight = this.mood === 'night';
+    const modeFarCap =
+      this.graphicsMode === 'smooth' ? (isNight ? 155 : 210) :
+      this.graphicsMode === 'balanced' ? (isNight ? 185 : 265) :
+      (isNight ? 215 : 320);
+    // Cap far plane to the active graphics mode horizon so distant geometry is culled automatically
+    cam.far = Math.min(far, modeFarCap);
     cam.aspect = Math.abs(aspect);
     cam.position.set(pos[0], pos[1], pos[2]);
     cam.up.set(up[0], up[1], up[2]);
@@ -917,9 +1001,13 @@ export class SceneRenderer {
     const p = MOOD_PRESETS[this.mood];
     _sunDir.set(...p.sunDir);
     // Exact shadow-texel snap prevents directional shadow edges from crawling across close surfaces
-    const sx = Math.round(focusX / SHADOW_TEXEL) * SHADOW_TEXEL;
-    const sz = Math.round(focusZ / SHADOW_TEXEL) * SHADOW_TEXEL;
-    const thresh = this.mood === 'night' ? 2.4 : 0.36;
+    const shadowTexel = (SHADOW_EXTENT * 2) / this.currentShadowSize;
+    const sx = Math.round(focusX / shadowTexel) * shadowTexel;
+    const sz = Math.round(focusZ / shadowTexel) * shadowTexel;
+    const thresh =
+      this.graphicsMode === 'balanced'
+        ? (this.mood === 'night' ? 3.2 : 1.0)
+        : (this.mood === 'night' ? 2.4 : 0.36);
     const moved =
       force ||
       this.shadowDirty ||
@@ -941,7 +1029,7 @@ export class SceneRenderer {
     usePost = false
   ): void {
     const [x, y, w, h] = vp;
-    if (updateShadows && !this.isSoftwareGl) {
+    if (updateShadows && !this.isSoftwareGl && this.graphicsMode !== 'smooth') {
       this.shadowFrame++;
       this.renderer.shadowMap.needsUpdate = true;
       this.shadowDirty = false;
@@ -949,7 +1037,8 @@ export class SceneRenderer {
       this.shadowAnchorZ = this.sunLight.target.position.z;
     }
 
-    if (usePost) {
+    const activePost = usePost && this.graphicsMode !== 'smooth';
+    if (activePost) {
       // Ensure post-processing HDR targets match current drawing buffer dimensions
       this.post.resize(this.renderer.domElement.width, this.renderer.domElement.height);
       const dpr = this.renderer.getPixelRatio();
@@ -1028,14 +1117,26 @@ export class SceneRenderer {
         warmPreserve: warmKeep,
         halationNeutral: opaqueBg && (this.mood === 'morning' || this.mood === 'noon' || this.mood === 'night'),
         sharpen: opaqueBg ? (isNight ? 0.36 : 0.34) : 0.28,
+        quality: this.graphicsMode === 'ultra' ? 'ultra' : 'balanced',
         cropUv,
         opaqueOutput: opaqueBg,
         time: this.elapsed,
       });
+      this.glCleared = false;
       return;
     }
 
     this.renderer.setRenderTarget(null);
+    const dpr = this.renderer.getPixelRatio();
+    const fullW = this.renderer.domElement.width / dpr;
+    const fullH = this.renderer.domElement.height / dpr;
+    const coversFull = x <= 1 && y <= 1 && w >= fullW - 2 && h >= fullH - 2;
+    if (clearBg && !coversFull && !this.glCleared && usePost) {
+      this.renderer.setScissorTest(false);
+      this.renderer.setViewport(0, 0, fullW, fullH);
+      this.renderer.setClearColor(0x000000, opaqueBg ? 1 : 0);
+      this.renderer.clear(true, true, true);
+    }
     this.renderer.setScissorTest(true);
     this.renderer.setViewport(x, y, w, h);
     this.renderer.setScissor(x, y, w, h);
@@ -1051,6 +1152,7 @@ export class SceneRenderer {
     }
     this.renderer.render(this.scene, this.camera);
     this.renderer.setScissorTest(false);
+    this.glCleared = false;
   }
 
   renderWorld(
@@ -1084,11 +1186,12 @@ export class SceneRenderer {
 
     let shadowAnchorMoved = false;
     if (!mirrored) {
-      this.elapsed += 1 / 60;
+      this.advanceElapsed();
       shadowAnchorMoved = this.updateSunAnchor(renderPlayer.cx, renderPlayer.cy);
       if (this.mood === 'night') {
         this.a.streetLamp.updateFlicker(this.elapsed);
         this.a.nightCity.updateFlicker(this.elapsed);
+        const emitter = CAR_HEADLIGHT_EMITTERS[p.kind] ?? CAR_HEADLIGHT_EMITTERS[0];
         this.nightRig.update(
           renderPlayer.cx,
           renderPlayer.cy,
@@ -1097,7 +1200,11 @@ export class SceneRenderer {
           w.player.cellY,
           p.braking,
           hoodOnly,
-          this.elapsed
+          this.elapsed,
+          emitter[0],
+          emitter[1],
+          emitter[2],
+          w.flashLevel
         );
         this.nightRig.setMirrorPass(false);
       } else {
@@ -1112,11 +1219,14 @@ export class SceneRenderer {
     this.camera.updateMatrixWorld();
     _projScreenMatrix.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
     _frustum.setFromProjectionMatrix(_projScreenMatrix);
-    const maxCarDistSq = mirrored
-      ? (this.camera.far + 8) * (this.camera.far + 8)
-      : this.mood === 'night'
-      ? 185 * 185
-      : 280 * 280;
+    const maxCarDist = mirrored
+      ? this.camera.far + 8
+      : this.graphicsMode === 'smooth'
+      ? (this.mood === 'night' ? 165 : 215)
+      : this.graphicsMode === 'balanced'
+      ? (this.mood === 'night' ? 175 : 235)
+      : (this.mood === 'night' ? 195 : 265);
+    const maxCarDistSq = maxCarDist * maxCarDist;
     const shX = this.sunLight.target.position.x;
     const shZ = this.sunLight.target.position.z;
 
@@ -1142,29 +1252,38 @@ export class SceneRenderer {
       y1 = cyi + openR;
     } else {
       const nearJunction = (w.gCx < 30 && w.gCy < 30) || (w.gDx < 30 && w.gDy < 30);
-      const heading = nearJunction ? w.player.angle : w.currDir.index() * 90;
-      const sidePad = Math.max(radius, 1);
-      const fwdPad = Math.max(radius, 1);
-      if (!(heading >= 45 && heading <= 315)) {
-        x0 = cxi - sidePad;
-        x1 = cxi + sidePad;
-        y0 = cyi - 1;
-        y1 = cyi + fwdPad;
-      } else if (heading < 135) {
-        x0 = cxi - 1;
-        x1 = cxi + fwdPad;
-        y0 = cyi - sidePad;
-        y1 = cyi + sidePad;
-      } else if (heading < 225) {
-        x0 = cxi - sidePad;
-        x1 = cxi + sidePad;
-        y0 = cyi - fwdPad;
-        y1 = cyi + 1;
+      if (nearJunction) {
+        // Keep a steady 3x3 ring around intersections so rotating through 45/135/225/315 deg never pops blocks in/out
+        const jPad = Math.max(radius, 1);
+        x0 = cxi - jPad;
+        x1 = cxi + jPad;
+        y0 = cyi - jPad;
+        y1 = cyi + jPad;
       } else {
-        x0 = cxi - fwdPad;
-        x1 = cxi + 1;
-        y0 = cyi - sidePad;
-        y1 = cyi + sidePad;
+        const heading = w.currDir.index() * 90;
+        const sidePad = Math.max(radius, 1);
+        const fwdPad = Math.max(radius, 1);
+        if (!(heading >= 45 && heading <= 315)) {
+          x0 = cxi - sidePad;
+          x1 = cxi + sidePad;
+          y0 = cyi - 1;
+          y1 = cyi + fwdPad;
+        } else if (heading < 135) {
+          x0 = cxi - 1;
+          x1 = cxi + fwdPad;
+          y0 = cyi - sidePad;
+          y1 = cyi + sidePad;
+        } else if (heading < 225) {
+          x0 = cxi - sidePad;
+          x1 = cxi + sidePad;
+          y0 = cyi - fwdPad;
+          y1 = cyi + 1;
+        } else {
+          x0 = cxi - fwdPad;
+          x1 = cxi + 1;
+          y0 = cyi - sidePad;
+          y1 = cyi + sidePad;
+        }
       }
     }
 
@@ -1176,8 +1295,16 @@ export class SceneRenderer {
     const fb = rd.floorBatch;
     const fbMat = mirrored ? fb.materialMirror : fb.material;
     const nc = this.a.nightCity;
-    const tileCullDist = mirrored ? (isNight ? 115 : 155) : isNight ? 185 : 295;
-    const farRoadCull = this.camera.far + 85;
+    const isSmooth = this.graphicsMode === 'smooth';
+    const shadowsEnabled = !isSmooth && !this.isSoftwareGl;
+    const tileCullDist = mirrored
+      ? (isNight ? 115 : 155)
+      : isSmooth
+      ? (isNight ? 135 : 195)
+      : this.graphicsMode === 'balanced'
+      ? (isNight ? 160 : 240)
+      : (isNight ? 195 : 300);
+    const farRoadCull = this.camera.far + (isSmooth ? 55 : 85);
 
     // Roads, Colosseum marble floors, Roman buildings, black Street_Lamp.obj poles, road pools, and road studs
     // (frustum-culled per tile and shadow-box culled so zero invisible geometry hits shadow or render passes)
@@ -1192,7 +1319,7 @@ export class SceneRenderer {
         if (!inRoadX || Math.abs(tz - camPos[2]) > farRoadCull) continue;
         _tileGroundSphere.center.set(tx, 0.5, tz);
         const roadVisible = _frustum.intersectsSphere(_tileGroundSphere);
-        const inShadowBox = inShadowX && Math.abs(tz - shZ) <= TILE_SHADOW_REACH;
+        const inShadowBox = shadowsEnabled && inShadowX && Math.abs(tz - shZ) <= TILE_SHADOW_REACH;
         if (roadVisible || inShadowBox) {
           this.drawMesh(geo[0], em[0], tx, 0, tz, 0, 1, 1, 1, 0, false, true);
         }
@@ -1212,7 +1339,7 @@ export class SceneRenderer {
         if (tileVisible) {
           if (isNight && !mirrored) {
             this.drawMesh(nc.roadGapPoolGeo, nc.roadGapPoolMat, tx, 0, tz, 0, 1, 1, 1, 0, false, false);
-            const nearForFlicker = Math.abs(tx - renderPlayer.cx) <= 105 && Math.abs(tz - renderPlayer.cy) <= 105;
+            const nearForFlicker = !isSmooth && Math.abs(tx - renderPlayer.cx) <= 105 && Math.abs(tz - renderPlayer.cy) <= 105;
             if (nearForFlicker) {
               this.drawMesh(lamp.tileGlassSteadyGeo, lampGlassMat, tx, 0, tz, 0, 1, 1, 1, 0, false, false);
               this.drawMesh(nc.lampPoolGeo, nc.lampPoolMat, tx, 0, tz, 0, 1, 1, 1, 0, false, false);
@@ -1232,7 +1359,7 @@ export class SceneRenderer {
           } else {
             this.drawMesh(lamp.tileGlassGeo, lampGlassMat, tx, 0, tz, 0, 1, 1, 1, 0, false, false);
           }
-          if (!mirrored) {
+          if (!mirrored && (!isSmooth || (Math.abs(tx - renderPlayer.cx) <= 85 && Math.abs(tz - renderPlayer.cy) <= 85))) {
             this.drawMesh(nc.roadStudBodyGeo, nc.roadStudBodyMat, tx, 0, tz, 0, 1, 1, 1, 0, false, true);
             this.drawMesh(nc.roadStudLensGeo, nc.roadStudLensMat, tx, 0, tz, 0, 1, 1, 1, 0, false, false);
           }
@@ -1308,16 +1435,23 @@ export class SceneRenderer {
       const pDz = tcY - renderPlayer.cy;
       const nearPlayer = pDx * pDx + pDz * pDz < 92 * 92;
       const isMoving = c.v.x * c.v.x + c.v.y * c.v.y > 0.0625;
-      const trafficLights: CarLightState | undefined = isNight
-        ? {
-            braking: c.braking,
-            turnLeft: false,
-            turnRight: false,
-            blinkOn: false,
-            headlightsOn: isMoving || nearPlayer,
-            taillightsOn: c.braking,
-          }
-        : undefined;
+      const drlLevel = isNight ? 1.0 : this.mood === 'sunset' ? 0.65 : 0.25;
+      const tailRunLevel = isNight ? 0.88 : this.mood === 'sunset' ? 0.42 : 0.0;
+      const tBlinkPhase = ((((this.elapsed + c.id * 0.17) % 0.84) + 0.84) % 0.84) / 0.84;
+      const tBlinkOn = tBlinkPhase < 0.48;
+      const trafficLights: CarLightState = {
+        braking: c.braking,
+        turnLeft: c.emergency || c.blinker < 0,
+        turnRight: c.emergency || c.blinker > 0,
+        blinkOn: tBlinkOn,
+        blinkPhase: tBlinkPhase,
+        reverse: c.reverse,
+        headlightsOn: isNight && (!c.parked || isMoving || nearPlayer),
+        flashLevel: c.flashLevel,
+        taillightsOn: c.braking || tailRunLevel > 0,
+        drlLevel,
+        tailRunLevel,
+      };
       this.drawCar(
         c.kind,
         tcX,
@@ -1340,18 +1474,26 @@ export class SceneRenderer {
     // Player car (in cockpit mode, renders ONLY the lightweight exterior hood mesh so zero glass/roof/mirror blocks the road)
     if (!hidePlayerCar) {
       const pInfo = getCar(p.kind);
-      const blinkOn = w.travelTime - Math.trunc(w.travelTime / 0.84) * 0.84 < 0.42;
+      const blinkPhase = (((this.elapsed % 0.84) + 0.84) % 0.84) / 0.84;
+      const blinkOn = blinkPhase < 0.48;
       const steerDelta = w.poslist.lastAngle(0.08) - renderPlayer.angle;
       const normDelta = ((steerDelta + 540) % 360) - 180;
       const turnLeft = w.emergency || w.blinker < 0 || (w.nowTurning && normDelta > 1.2);
       const turnRight = w.emergency || w.blinker > 0 || (w.nowTurning && normDelta < -1.2);
+      const drlLevel = isNight ? 1.0 : this.mood === 'sunset' ? 0.65 : 0.25;
+      const tailRunLevel = isNight ? 0.88 : this.mood === 'sunset' ? 0.42 : 0.0;
       const playerLights: CarLightState = {
         braking: p.braking,
         turnLeft,
         turnRight,
         blinkOn,
+        blinkPhase,
+        reverse: w.gear === GEAR_R,
         headlightsOn: isNight,
-        taillightsOn: p.braking,
+        flashLevel: w.flashLevel,
+        taillightsOn: p.braking || tailRunLevel > 0,
+        drlLevel,
+        tailRunLevel,
       };
       this.drawCar(
         p.kind,
@@ -1382,7 +1524,7 @@ export class SceneRenderer {
         const tz = cy * 140;
         if (!inRoadX || Math.abs(tz - camPos[2]) > farRoadCull) continue;
         _tileGroundSphere.center.set(tx, 0.5, tz);
-        const inShadowBox = inShadowX && Math.abs(tz - shZ) <= TILE_SHADOW_REACH;
+        const inShadowBox = shadowsEnabled && inShadowX && Math.abs(tz - shZ) <= TILE_SHADOW_REACH;
         if (!_frustum.intersectsSphere(_tileGroundSphere) && !inShadowBox) continue;
         this.drawMesh(this.a.indianDividerGeo, divMat, tx, 0, tz, 0, 1, 1, 1, 0, inShadowBox, true);
         const wallGeo = w.mission === Mission.OpenWorld ? this.a.shortWallOpenGeo : this.a.shortWallGeo;
@@ -1442,9 +1584,9 @@ export class SceneRenderer {
       }
     }
 
-    let needShadowUpdate = !mirrored;
+    let needShadowUpdate = !mirrored && shadowsEnabled;
     if (needShadowUpdate) {
-      // Static 2048x2048 city shadow map only rebuilds when the texel-snapped anchor crosses threshold
+      // Static city shadow map only rebuilds when the texel-snapped anchor crosses threshold
       // or when nearby barricades / end-scene characters / mood change.
       let sig = isNight ? 0x51a7e1 : 0x1a3b7c;
       if (w.barricades.length > 0) {
@@ -1487,7 +1629,6 @@ export class SceneRenderer {
   }
 
   renderCarSelect(w: World, t: number, rightDriver: boolean, g: Gfx, drifts: DriftMarks): void {
-    this.clear();
     this.smokeSystem.mesh.visible = false;
     const a = t * 0.1;
     const s = rightDriver ? 1 : -1;
@@ -1510,7 +1651,6 @@ export class SceneRenderer {
     drifts: DriftMarks,
     interp?: RenderInterpState | null
   ): void {
-    this.clear();
     let pos: [number, number, number];
     let radius = 0;
     let vp: [number, number, number, number];
@@ -1662,20 +1802,27 @@ export class SceneRenderer {
 
     const vx = left + g.off(left + vw / 2, top + vh / 2);
     const vyFromBottom = g.sh - (top + vh);
-    // Tighter mirror far plane matches atmospheric fog while cutting unnecessary off-distance draws
-    const mirrorFar = which === 0 ? (this.mood === 'night' ? 115 : 155) : (this.mood === 'night' ? 80 : 100);
+    // Tighter mirror far plane matches graphics mode and atmospheric fog while cutting off-distance draws
+    const backFar =
+      this.graphicsMode === 'smooth' ? 95 :
+      this.graphicsMode === 'balanced' ? 125 : 155;
+    const sideFar =
+      this.graphicsMode === 'smooth' ? 60 :
+      this.graphicsMode === 'balanced' ? 80 : 100;
+    const mirrorFar = which === 0
+      ? (this.mood === 'night' ? Math.min(backFar, 115) : backFar)
+      : (this.mood === 'night' ? Math.min(sideFar, 80) : sideFar);
     this.makeCam(fov, near, mirrorFar, pos, tgt, [0, 1, 0], aspect);
     this.renderWorld(w, rightDriver, pos, 0, this.vpCss(g, vx, vyFromBottom, vw, vh), true, drifts, true, null, true, false, interp);
   }
 
   renderGarageCar(g: Gfx, kind: number): void {
-    this.clear();
     this.resetScene();
     this.smokeSystem.mesh.visible = false;
     this.a.romanDistrict.setCameraOcclusion(false);
     this.scene.fog = null;
     this.skyDome.mesh.visible = false;
-    this.elapsed += 1 / 60;
+    this.advanceElapsed();
     this.updateSunAnchor(0, 0, true);
     this.shadowDirty = true;
 
@@ -1693,7 +1840,19 @@ export class SceneRenderer {
     this.makeCam(13, 4, 36, camPos, [0, 1.15, 0], [0, 1, 0], 1.6);
     const info = getCar(kind);
     const yawDeg = 326 + Math.sin(this.elapsed * 0.42) * 14;
-    this.drawCar(kind, 0, 0, yawDeg, false, info.wheelHeight, info.wheelFront, info.wheelBack, info.wheelWidthRatio, 0, false, true);
+    const showroomLights: CarLightState = {
+      braking: false,
+      turnLeft: false,
+      turnRight: false,
+      blinkOn: false,
+      blinkPhase: 0,
+      reverse: false,
+      headlightsOn: false,
+      taillightsOn: true,
+      drlLevel: 0.65,
+      tailRunLevel: 0.35,
+    };
+    this.drawCar(kind, 0, 0, yawDeg, false, info.wheelHeight, info.wheelFront, info.wheelBack, info.wheelWidthRatio, 0, false, true, showroomLights);
 
     const vp = this.vpCss(g, g.shift, 0, 800, 500);
     this.renderWithViewport(vp, true, false, false, true);

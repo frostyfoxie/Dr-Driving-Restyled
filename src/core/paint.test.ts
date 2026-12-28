@@ -67,6 +67,19 @@ test('sceneMood defaults to morning and round-trips safely', () => {
   assert.equal(loadSaveFromJson(badJson).sceneMood, 'morning');
 });
 
+test('graphicsMode defaults to balanced and round-trips safely', () => {
+  const save = defaultSave();
+  assert.equal(save.graphicsMode, 'balanced');
+
+  for (const mode of ['smooth', 'balanced', 'ultra'] as const) {
+    save.graphicsMode = mode;
+    assert.equal(loadSaveFromJson(saveToJson(save)).graphicsMode, mode);
+  }
+
+  const badJson = JSON.stringify({ version: '1.0', sGraphicsMode: 'extreme' });
+  assert.equal(loadSaveFromJson(badJson).graphicsMode, 'balanced');
+});
+
 test('cameraRig, liveReflections, and smoke settings default to false and round-trip safely', () => {
   const save = defaultSave();
   assert.equal(save.cameraRig, false);

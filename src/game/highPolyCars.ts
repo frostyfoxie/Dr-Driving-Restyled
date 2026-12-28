@@ -1,7 +1,13 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { attachCarReflectShader, CarReflectUniforms, createCarReflectUniforms } from './carReflectShader';
-import { loadOptionalText } from './assetLoader';
-import { createCarGroundLightRig, getSharedCarLightAssets } from './carLights';
+import { loadOptionalArrayBuffer } from './assetLoader';
+import {
+  CarLedSpec,
+  createCarLedMaterial,
+  createCarLedUniforms,
+  updateCarLedUniforms,
+} from './carLedShader';
 import type { CarRigVisualState } from './carRigPhysics';
 import { buildBrabus6x6WheelSet } from './proceduralWheels';
 
@@ -13,7 +19,15 @@ export interface CarLightState {
   turnRight: boolean;
   blinkOn: boolean;
   headlightsOn?: boolean;
+  flashLevel?: number;
   taillightsOn?: boolean;
+  reverse?: boolean;
+  /** Normalized cycle phase [0, 1) within ~0.84s automotive flasher cycle. */
+  blinkPhase?: number;
+  /** Daytime running light signature level [0..1]. */
+  drlLevel?: number;
+  /** Rear position/running LED level [0..1]. */
+  tailRunLevel?: number;
 }
 
 export interface HighPolyCarRig {
@@ -52,6 +66,8 @@ type BucketId =
   | 'glass'
   | 'clearGlass'
   | 'chrome'
+  | 'grilleChrome'
+  | 'grilleBlack'
   | 'darkTrim'
   | 'leather'
   | 'headlight'
@@ -233,6 +249,8 @@ interface SharedCarTextures {
   cobraReflectMaskTex: THREE.Texture;
   glowRedTex: THREE.Texture;
   glowAmberTex: THREE.Texture;
+  grilleChromeTex: THREE.Texture;
+  grilleBlackTex: THREE.Texture;
   applyAnisotropy: (aniso: number) => void;
   dispose: () => void;
 }
@@ -1101,6 +1119,7 @@ interface CarPaletteOptions {
   groundLightFrontZ?: number;
   groundLightRearZ?: number;
   groundLightWidthScale?: number;
+  ledSpec?: CarLedSpec;
   hoodBounds?: HoodClipOptions;
   underHoodBaffle?: { halfW: number; zMin: number; zMax: number; yBack: number; yFront: number };
   shared: SharedCarTextures;
@@ -1290,6 +1309,34 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
     })
   );
 
+  // 4b. Alpha-cutout diamond-mesh grille cards (replaces 77k micro-triangle extruded wires on Brabus 6x6)
+  const grilleChromePair = makePair(
+    new THREE.MeshPhysicalMaterial({
+      color: opts.chromeColor ?? 0xe8eef4,
+      map: opts.shared.grilleChromeTex,
+      alphaTest: 0.42,
+      roughness: 0.16,
+      metalness: 0.92,
+      clearcoat: 0.9,
+      clearcoatRoughness: 0.08,
+      envMapIntensity: 1.4,
+      side: THREE.DoubleSide,
+      depthWrite: true,
+    })
+  );
+  const grilleBlackPair = makePair(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: opts.shared.grilleBlackTex,
+      alphaTest: 0.42,
+      roughness: 0.34,
+      metalness: 0.48,
+      envMapIntensity: 0.95,
+      side: THREE.DoubleSide,
+      depthWrite: true,
+    })
+  );
+
   // 5. Textured satin matte black trim / wheel-arch cladding / seals / chassis
   const darkTrimPair = makePair(
     new THREE.MeshStandardMaterial({
@@ -1320,89 +1367,8 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
     })
   );
 
-  // 7. Fluted glass headlights (glowing DRL/beam)
-  const headlightPair = makePair(
-    new THREE.MeshPhysicalMaterial({
-      color: 0xffffff,
-      map: opts.shared.headlightTex,
-      emissive: new THREE.Color(0xfff4da),
-      emissiveMap: opts.shared.headlightTex,
-      emissiveIntensity: 0.72,
-      roughness: 0.1,
-      metalness: 0.16,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
-      envMapIntensity: 1.35,
-      transparent: false,
-      side: THREE.DoubleSide,
-      depthWrite: true,
-    })
-  );
-
-  // 8. Dedicated front/rear amber turn signal lenses (off vs bright flashing amber emission)
-  const signalOffBase = new THREE.MeshPhysicalMaterial({
-    color: 0xffffff,
-    map: opts.shared.signalLightTex,
-    emissive: new THREE.Color(0xff8a12),
-    emissiveMap: opts.shared.signalLightTex,
-    emissiveIntensity: 0.18,
-    roughness: 0.14,
-    metalness: 0.12,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.05,
-    envMapIntensity: 1.1,
-    transparent: false,
-    side: THREE.DoubleSide,
-    depthWrite: true,
-  });
-  const signalOffPair = makePair(signalOffBase);
-
-  const sharedCarLights = getSharedCarLightAssets();
-  const signalOnBase = signalOffBase.clone();
-  signalOnBase.map = sharedCarLights.ledTurnMap;
-  signalOnBase.emissiveMap = sharedCarLights.ledTurnEmissive;
-  signalOnBase.emissive = new THREE.Color(0xffbb00);
-  signalOnBase.emissiveIntensity = 3.8;
-  const signalOnPair = makePair(signalOnBase);
-
-  // 9. Rear side taillights — crisp pixelated red LED matrix (unlit dark smoked glass unless braking)
-  const rearOffBase = new THREE.MeshPhysicalMaterial({
-    color: 0xffffff,
-    map: sharedCarLights.ledTailMap,
-    emissive: new THREE.Color(0x520402),
-    emissiveMap: sharedCarLights.ledTailEmissive,
-    emissiveIntensity: 0.04,
-    roughness: 0.14,
-    metalness: 0.12,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.06,
-    envMapIntensity: 1.05,
-    transparent: false,
-    side: THREE.DoubleSide,
-    depthWrite: true,
-  });
-  const rearOffPair = makePair(rearOffBase);
-
-  const rearBrakeBase = rearOffBase.clone();
-  rearBrakeBase.emissive = new THREE.Color(0xff180c);
-  rearBrakeBase.emissiveIntensity = 3.05;
-  const rearBrakePair = makePair(rearBrakeBase);
-
-  // Crisp pixelated yellow/amber LED turn signals when taking turns (never dropped even while braking!)
-  const rearTurnBase = rearOffBase.clone();
-  rearTurnBase.map = sharedCarLights.ledTurnMap;
-  rearTurnBase.emissiveMap = sharedCarLights.ledTurnEmissive;
-  rearTurnBase.emissive = new THREE.Color(0xffbb00);
-  rearTurnBase.emissiveIntensity = 3.6;
-  const rearTurnPair = makePair(rearTurnBase);
-
-  const rearBrakeTurnBase = rearOffBase.clone();
-  rearBrakeTurnBase.map = sharedCarLights.ledTurnMap;
-  rearBrakeTurnBase.emissiveMap = sharedCarLights.ledTurnEmissive;
-  rearBrakeTurnBase.emissive = new THREE.Color(0xffaa00);
-  rearBrakeTurnBase.emissiveIntensity = 3.8;
-  const rearBrakeTurnPair = makePair(rearBrakeTurnBase);
-
+  // Real body-mesh pixelated LED optical shader (per-rig uniforms, zero material swaps, shared GLSL program)
+  const resolvedLedSpec: CarLedSpec = opts.ledSpec ?? {};
   let isNightActive = false;
 
   // 10. Brake calipers & slotted steel rotors
@@ -1473,7 +1439,7 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
 
   type StaticBodyBucket = Exclude<
     keyof typeof parsed.bodyBuckets,
-    'taillightL' | 'taillightR' | 'signalLightL' | 'signalLightR' | 'brakeLamp'
+    'headlight' | 'taillightL' | 'taillightR' | 'signalLightL' | 'signalLightR' | 'brakeLamp'
   >;
 
   const staticPairs: Record<StaticBodyBucket, { normal: THREE.Material; mirror: THREE.Material }> = {
@@ -1484,9 +1450,10 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
     glass: glassPair,
     clearGlass: clearGlassPair,
     chrome: chromePair,
+    grilleChrome: grilleChromePair,
+    grilleBlack: grilleBlackPair,
     darkTrim: darkTrimPair,
     leather: leatherPair,
-    headlight: headlightPair,
     brake: brakePair,
   };
 
@@ -1513,21 +1480,6 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
 
   const setNightMode = (isNight: boolean) => {
     isNightActive = isNight;
-    const headEm = isNight ? 2.2 : 0.45;
-    // Keep rear red LEDs dark/unlit when NOT braking even at night (only glow bright red on brakes!)
-    headlightPair.normal.emissiveIntensity = headEm;
-    headlightPair.mirror.emissiveIntensity = headEm;
-    rearOffPair.normal.emissiveIntensity = 0.04;
-    rearOffPair.mirror.emissiveIntensity = 0.04;
-    rearOffPair.normal.emissive.set(0x520402);
-    rearOffPair.mirror.emissive.set(0x520402);
-  };
-
-  const pickRearPair = (braking: boolean, turning: boolean) => {
-    if (turning && braking) return rearBrakeTurnPair;
-    if (turning) return rearTurnPair;
-    if (braking) return rearBrakePair;
-    return rearOffPair;
   };
 
   const hoodSpecs: { geo: THREE.BufferGeometry; pair: { normal: THREE.Material; mirror: THREE.Material } }[] = [];
@@ -1602,6 +1554,7 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
       const geo = parsed.bodyBuckets[bk];
       if (
         !geo ||
+        bk === 'headlight' ||
         bk === 'taillightL' ||
         bk === 'taillightR' ||
         bk === 'signalLightL' ||
@@ -1614,16 +1567,12 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
       const mesh = new THREE.Mesh(geo, pair.normal);
       mesh.frustumCulled = true;
       const isGlass = bk === 'glass' || bk === 'clearGlass';
-      const isLight = bk === 'headlight';
       // Only solid exterior shell casts shadow (skips high-poly chrome trims, leather, glass & lenses)
       const castsShadow = bk === 'paint' || bk === 'secondary' || bk === 'carbon' || bk === 'darkTrim';
       const receivesShadow = !isGlass;
       if (isGlass) mesh.renderOrder = bk === 'clearGlass' ? 3 : 2;
       chassisGroup.add(mesh);
       bodyMeshes.push({ mesh, pair, castsShadow, receivesShadow });
-      if (isLight) {
-        mesh.castShadow = false;
-      }
     }
 
     const baffleMesh = baffleGeo && bafflePair ? new THREE.Mesh(baffleGeo, bafflePair.normal) : null;
@@ -1646,8 +1595,27 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
       hoodMeshes.push({ mesh: hm, pair: hs.pair });
     }
 
-    const tailLMesh = parsed.bodyBuckets.taillightL
-      ? new THREE.Mesh(parsed.bodyBuckets.taillightL, rearOffPair.normal)
+    // Per-rig persistent LED optical materials (one material per real slot; zero material swapping!)
+    const ledUniforms = createCarLedUniforms(resolvedLedSpec);
+    const makeLedPair = (role: 'headlight' | 'taillightL' | 'taillightR' | 'brakeLamp' | 'signalLightL' | 'signalLightR') => {
+      const normal = trackMat(createCarLedMaterial(role, ledUniforms, false));
+      const mirror = trackMat(createCarLedMaterial(role, ledUniforms, true));
+      return { normal, mirror };
+    };
+
+    const headPair = parsed.bodyBuckets.headlight ? makeLedPair('headlight') : null;
+    const headMesh = parsed.bodyBuckets.headlight && headPair
+      ? new THREE.Mesh(parsed.bodyBuckets.headlight, headPair.normal)
+      : null;
+    if (headMesh) {
+      headMesh.frustumCulled = true;
+      headMesh.castShadow = false;
+      chassisGroup.add(headMesh);
+    }
+
+    const tailLPair = parsed.bodyBuckets.taillightL ? makeLedPair('taillightL') : null;
+    const tailLMesh = parsed.bodyBuckets.taillightL && tailLPair
+      ? new THREE.Mesh(parsed.bodyBuckets.taillightL, tailLPair.normal)
       : null;
     if (tailLMesh) {
       tailLMesh.frustumCulled = true;
@@ -1655,8 +1623,9 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
       chassisGroup.add(tailLMesh);
     }
 
-    const tailRMesh = parsed.bodyBuckets.taillightR
-      ? new THREE.Mesh(parsed.bodyBuckets.taillightR, rearOffPair.normal)
+    const tailRPair = parsed.bodyBuckets.taillightR ? makeLedPair('taillightR') : null;
+    const tailRMesh = parsed.bodyBuckets.taillightR && tailRPair
+      ? new THREE.Mesh(parsed.bodyBuckets.taillightR, tailRPair.normal)
       : null;
     if (tailRMesh) {
       tailRMesh.frustumCulled = true;
@@ -1664,8 +1633,9 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
       chassisGroup.add(tailRMesh);
     }
 
-    const brakeLampMesh = parsed.bodyBuckets.brakeLamp
-      ? new THREE.Mesh(parsed.bodyBuckets.brakeLamp, rearOffPair.normal)
+    const brakeLampPair = parsed.bodyBuckets.brakeLamp ? makeLedPair('brakeLamp') : null;
+    const brakeLampMesh = parsed.bodyBuckets.brakeLamp && brakeLampPair
+      ? new THREE.Mesh(parsed.bodyBuckets.brakeLamp, brakeLampPair.normal)
       : null;
     if (brakeLampMesh) {
       brakeLampMesh.frustumCulled = true;
@@ -1673,8 +1643,9 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
       chassisGroup.add(brakeLampMesh);
     }
 
-    const sigLMesh = parsed.bodyBuckets.signalLightL
-      ? new THREE.Mesh(parsed.bodyBuckets.signalLightL, signalOffPair.normal)
+    const sigLPair = parsed.bodyBuckets.signalLightL ? makeLedPair('signalLightL') : null;
+    const sigLMesh = parsed.bodyBuckets.signalLightL && sigLPair
+      ? new THREE.Mesh(parsed.bodyBuckets.signalLightL, sigLPair.normal)
       : null;
     if (sigLMesh) {
       sigLMesh.frustumCulled = true;
@@ -1682,24 +1653,15 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
       chassisGroup.add(sigLMesh);
     }
 
-    const sigRMesh = parsed.bodyBuckets.signalLightR
-      ? new THREE.Mesh(parsed.bodyBuckets.signalLightR, signalOffPair.normal)
+    const sigRPair = parsed.bodyBuckets.signalLightR ? makeLedPair('signalLightR') : null;
+    const sigRMesh = parsed.bodyBuckets.signalLightR && sigRPair
+      ? new THREE.Mesh(parsed.bodyBuckets.signalLightR, sigRPair.normal)
       : null;
     if (sigRMesh) {
       sigRMesh.frustumCulled = true;
       sigRMesh.castShadow = false;
       chassisGroup.add(sigRMesh);
     }
-
-    // Ground headlight dual-beam cone & rear red LED road spill (flat on asphalt)
-    const frontZ =
-      opts.groundLightFrontZ ??
-      Math.max(parsed.lightAnchors.sigL?.[2] ?? 2.15, parsed.lightAnchors.sigR?.[2] ?? 2.15, 2.0);
-    const rearZ =
-      opts.groundLightRearZ ??
-      Math.min(parsed.lightAnchors.tailL?.[2] ?? -2.15, parsed.lightAnchors.tailR?.[2] ?? -2.15, -2.0);
-    const groundLights = createCarGroundLightRig(frontZ, rearZ, opts.groundLightWidthScale ?? 0.98);
-    root.add(groundLights.group);
 
     const wheelPairs = {
       tire: tirePair,
@@ -1760,12 +1722,10 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
     let prevCast: boolean | null = null;
     let prevRecv: boolean | null = null;
     let prevHoodOnly: boolean | null = null;
-    let prevBrake = false;
-    let prevBlinkL = false;
-    let prevBlinkR = false;
 
     const setAllBodyVisible = (vis: boolean) => {
       for (let i = 0; i < bodyMeshes.length; i++) bodyMeshes[i].mesh.visible = vis;
+      if (headMesh) headMesh.visible = vis;
       if (tailLMesh) tailLMesh.visible = vis;
       if (tailRMesh) tailRMesh.visible = vis;
       if (brakeLampMesh) brakeLampMesh.visible = vis;
@@ -1773,9 +1733,6 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
       if (sigRMesh) sigRMesh.visible = vis;
       for (let i = 0; i < wheelGroups.length; i++) wheelGroups[i].visible = vis;
       for (let i = 0; i < nonSpinMeshes.length; i++) nonSpinMeshes[i].visible = vis;
-      if (!vis) {
-        groundLights.update(false, false, false);
-      }
     };
 
     return {
@@ -1799,17 +1756,29 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
             for (let hi = 0; hi < hoodMeshes.length; hi++) hoodMeshes[hi].mesh.visible = true;
           }
           if (baffleMesh) baffleMesh.visible = true;
-          const headOn = !mirrored && (lights?.headlightsOn ?? isNightActive);
-          groundLights.update(headOn, false, false, 1.0);
           return;
         }
 
         const isBraking = lights ? lights.braking : braking;
-        const blinkL = Boolean(lights && lights.turnLeft && lights.blinkOn);
-        const blinkR = Boolean(lights && lights.turnRight && lights.blinkOn);
-        const headOn = !mirrored && (lights?.headlightsOn ?? isNightActive);
-        // Red taillights & red ground wash glow ONLY during braking
-        const tailOn = !mirrored && isBraking;
+        const headOn = lights?.headlightsOn ?? isNightActive;
+        const drlLevel = lights?.drlLevel ?? (isNightActive ? 1.0 : 0.25);
+        const tailRun = lights?.tailRunLevel ?? (isNightActive ? 0.85 : 0.0);
+        const reverse = Boolean(lights?.reverse);
+        const blinkL = Boolean(lights?.turnLeft);
+        const blinkR = Boolean(lights?.turnRight);
+        const blinkPhase = lights?.blinkPhase ?? (lights?.blinkOn ? 0.25 : 0.75);
+
+        updateCarLedUniforms(ledUniforms, {
+          headOn,
+          flashLevel: lights?.flashLevel ?? 0,
+          drlLevel,
+          tailRun,
+          brake: isBraking,
+          reverse,
+          blinkL,
+          blinkR,
+          blinkPhase,
+        });
 
         if (prevHoodOnly !== false) {
           prevHoodOnly = false;
@@ -1820,8 +1789,6 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
           baffleMesh.visible = true;
           baffleMesh.material = mirrored ? bafflePair.mirror : bafflePair.normal;
         }
-
-        groundLights.update(headOn, tailOn, isBraking, 0.58);
 
         const steerAngle = rig && rig.enabled ? rig.steerRad : 0;
         for (let i = 0; i < steerGroups.length; i++) {
@@ -1834,19 +1801,13 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
         if (
           prevMirrored === mirrored &&
           prevCast === castShadow &&
-          prevRecv === receiveShadow &&
-          prevBrake === isBraking &&
-          prevBlinkL === blinkL &&
-          prevBlinkR === blinkR
+          prevRecv === receiveShadow
         ) {
           return;
         }
         prevMirrored = mirrored;
         prevCast = castShadow;
         prevRecv = receiveShadow;
-        prevBrake = isBraking;
-        prevBlinkL = blinkL;
-        prevBlinkR = blinkR;
 
         for (let i = 0; i < bodyMeshes.length; i++) {
           const b = bodyMeshes[i];
@@ -1854,31 +1815,28 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
           b.mesh.castShadow = false;
           b.mesh.receiveShadow = b.receivesShadow && receiveShadow;
         }
-
-        const pairL = pickRearPair(isBraking, blinkL);
-        const pairR = pickRearPair(isBraking, blinkR);
-        if (tailLMesh) {
-          tailLMesh.material = mirrored ? pairL.mirror : pairL.normal;
+        if (headMesh && headPair) {
+          headMesh.material = mirrored ? headPair.mirror : headPair.normal;
+          headMesh.receiveShadow = receiveShadow;
+        }
+        if (tailLMesh && tailLPair) {
+          tailLMesh.material = mirrored ? tailLPair.mirror : tailLPair.normal;
           tailLMesh.receiveShadow = receiveShadow;
         }
-        if (tailRMesh) {
-          tailRMesh.material = mirrored ? pairR.mirror : pairR.normal;
+        if (tailRMesh && tailRPair) {
+          tailRMesh.material = mirrored ? tailRPair.mirror : tailRPair.normal;
           tailRMesh.receiveShadow = receiveShadow;
         }
-        if (brakeLampMesh) {
-          const bp = isBraking ? rearBrakePair : rearOffPair;
-          brakeLampMesh.material = mirrored ? bp.mirror : bp.normal;
+        if (brakeLampMesh && brakeLampPair) {
+          brakeLampMesh.material = mirrored ? brakeLampPair.mirror : brakeLampPair.normal;
           brakeLampMesh.receiveShadow = receiveShadow;
         }
-
-        if (sigLMesh) {
-          const spL = blinkL ? signalOnPair : signalOffPair;
-          sigLMesh.material = mirrored ? spL.mirror : spL.normal;
+        if (sigLMesh && sigLPair) {
+          sigLMesh.material = mirrored ? sigLPair.mirror : sigLPair.normal;
           sigLMesh.receiveShadow = receiveShadow;
         }
-        if (sigRMesh) {
-          const spR = blinkR ? signalOnPair : signalOffPair;
-          sigRMesh.material = mirrored ? spR.mirror : spR.normal;
+        if (sigRMesh && sigRPair) {
+          sigRMesh.material = mirrored ? sigRPair.mirror : sigRPair.normal;
           sigRMesh.receiveShadow = receiveShadow;
         }
 
@@ -1916,6 +1874,104 @@ function createHighPolyCar(parsed: ParsedCarGeometry, opts: CarPaletteOptions): 
 // Load all High-Poly Cars (indices 2..6; returns null gracefully if an OBJ is missing)
 // ---------------------------------------------------------------------------
 
+function buildGrilleMeshTexture(wireRgb: string, backRgb: string | null): THREE.Texture {
+  const S = 128;
+  const c = document.createElement('canvas');
+  c.width = S;
+  c.height = S;
+  const ctx = c.getContext('2d')!;
+  if (backRgb) {
+    ctx.fillStyle = backRgb;
+    ctx.fillRect(0, 0, S, S);
+  } else {
+    ctx.clearRect(0, 0, S, S);
+  }
+
+  // Tileable crisp diamond lattice matching original Brabus wire pitch (2 staggered diamonds per tile)
+  const drawLattice = (strokeStyle: string, lineWidth: number) => {
+    ctx.strokeStyle = strokeStyle;
+    ctx.lineWidth = lineWidth;
+    ctx.lineCap = 'square';
+    ctx.beginPath();
+    // Diagonal lines forming a seamless diamond grid across wrap boundaries
+    for (let k = -1; k <= 2; k++) {
+      const x0 = k * (S / 2);
+      ctx.moveTo(x0, 0);
+      ctx.lineTo(x0 + S, S);
+      ctx.moveTo(x0 + S, 0);
+      ctx.lineTo(x0, S);
+    }
+    ctx.stroke();
+  };
+
+  // Subtle dark bevel border + bright metallic wire core so edges stay crisp under mipmapping
+  drawLattice('rgba(8, 10, 14, 0.92)', 16);
+  drawLattice(wireRgb, 11);
+
+  const tex = makeTexture(c, true, true);
+  tex.anisotropy = 4;
+  return tex;
+}
+
+const _sharedGltfLoader = new GLTFLoader();
+
+async function parseCarGlb(
+  buf: ArrayBuffer,
+  proceduralWheels?: ParsedWheelData[]
+): Promise<ParsedCarGeometry> {
+  const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
+    _sharedGltfLoader.parse(buf, '', (res) => resolve(res), (err) => reject(err));
+  });
+
+  const bodyBuckets: ParsedCarGeometry['bodyBuckets'] = {};
+  const wheelMap = new Map<number, ParsedWheelData>();
+
+  gltf.scene.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const geo = obj.geometry;
+    geo.computeBoundingSphere();
+
+    const ud = obj.userData as {
+      kind?: string;
+      bucket?: string;
+      wheelIndex?: number;
+      pivot?: [number, number, number];
+      steerable?: boolean;
+    };
+
+    if (ud.kind === 'body' && ud.bucket) {
+      bodyBuckets[ud.bucket as keyof ParsedCarGeometry['bodyBuckets']] = geo;
+    } else if (ud.kind === 'wheel' && typeof ud.wheelIndex === 'number' && ud.bucket && ud.pivot) {
+      let w = wheelMap.get(ud.wheelIndex);
+      if (!w) {
+        w = { pivot: ud.pivot, steerable: Boolean(ud.steerable), buckets: {} };
+        wheelMap.set(ud.wheelIndex, w);
+      }
+      w.buckets[ud.bucket as keyof ParsedWheelData['buckets']] = geo;
+    } else if (obj.name.startsWith('body__')) {
+      const bk = obj.name.slice(6);
+      bodyBuckets[bk as keyof ParsedCarGeometry['bodyBuckets']] = geo;
+    }
+  });
+
+  const rawAnchors = gltf.scene.userData?.lightAnchors as Partial<ParsedCarGeometry['lightAnchors']> | undefined;
+  const lightAnchors: ParsedCarGeometry['lightAnchors'] = {
+    tailL: rawAnchors?.tailL ?? null,
+    tailR: rawAnchors?.tailR ?? null,
+    sigL: rawAnchors?.sigL ?? null,
+    sigR: rawAnchors?.sigR ?? null,
+  };
+
+  const wheels = Array.from(wheelMap.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([, w]) => w);
+  if (proceduralWheels) {
+    wheels.push(...proceduralWheels);
+  }
+
+  return { bodyBuckets, lightAnchors, wheels };
+}
+
 export async function loadHighPolyCars(onTick?: () => void): Promise<(HighPolyCarAssets | null)[]> {
   const tickP = <T>(p: Promise<T>): Promise<T> =>
     p.then((v) => {
@@ -1923,14 +1979,14 @@ export async function loadHighPolyCars(onTick?: () => void): Promise<(HighPolyCa
       return v;
     });
 
-  const [benz300Text, benz560Text, mustangText, jeepText, cobraText, r8Text, brabusText] = await Promise.all([
-    tickP(loadOptionalText('/new-cars/Mercedes-Benz 300 SEL.obj')),
-    tickP(loadOptionalText('/new-cars/Mercedes Benz 560 SEL.obj')),
-    tickP(loadOptionalText('/new-cars/c-4/Mustang.obj')),
-    tickP(loadOptionalText('/new-cars/c-5/Jeep_Compass_2021.obj')),
-    tickP(loadOptionalText('/new-cars/c-6/Cobra.obj')),
-    tickP(loadOptionalText('/new-cars/c-3/r8.obj')),
-    tickP(loadOptionalText('/new-cars/c-7/brabus g63 6x62.obj')),
+  const [benz300Buf, benz560Buf, mustangBuf, jeepBuf, cobraBuf, r8Buf, brabusBuf] = await Promise.all([
+    tickP(loadOptionalArrayBuffer('/new-cars/glb/benz300.glb')),
+    tickP(loadOptionalArrayBuffer('/new-cars/glb/benz560.glb')),
+    tickP(loadOptionalArrayBuffer('/new-cars/glb/mustang.glb')),
+    tickP(loadOptionalArrayBuffer('/new-cars/glb/jeep.glb')),
+    tickP(loadOptionalArrayBuffer('/new-cars/glb/cobra.glb')),
+    tickP(loadOptionalArrayBuffer('/new-cars/glb/r8.glb')),
+    tickP(loadOptionalArrayBuffer('/new-cars/glb/brabus6x6.glb')),
   ]);
 
   const { colorTex: tireColorTex, bumpTex: tireBumpTex } = buildTireTextures();
@@ -1957,6 +2013,8 @@ export async function loadHighPolyCars(onTick?: () => void): Promise<(HighPolyCa
     'rgba(255,155,0,0.8)',
     'rgba(220,90,0,0.25)'
   );
+  const grilleChromeTex = buildGrilleMeshTexture('rgba(232, 238, 245, 1.0)', null);
+  const grilleBlackTex = buildGrilleMeshTexture('rgba(34, 38, 44, 1.0)', null);
 
   const sharedTextures = [
     tireColorTex,
@@ -1976,6 +2034,8 @@ export async function loadHighPolyCars(onTick?: () => void): Promise<(HighPolyCa
     cobraReflectMaskTex,
     glowRedTex,
     glowAmberTex,
+    grilleChromeTex,
+    grilleBlackTex,
   ];
 
   const shared: SharedCarTextures = {
@@ -1996,6 +2056,8 @@ export async function loadHighPolyCars(onTick?: () => void): Promise<(HighPolyCa
     cobraReflectMaskTex,
     glowRedTex,
     glowAmberTex,
+    grilleChromeTex,
+    grilleBlackTex,
     applyAnisotropy: (aniso: number) => {
       for (const t of sharedTextures) {
         t.anisotropy = aniso;
@@ -2007,529 +2069,194 @@ export async function loadHighPolyCars(onTick?: () => void): Promise<(HighPolyCa
     },
   };
 
-  // 1) Car 2: Mercedes-Benz 300 SEL (1972 W109 Classic Sedan)
-  let benz300: HighPolyCarAssets | null = null;
-  if (benz300Text) {
-    const parsed = parseHighPolyObj(benz300Text, {
-      url: '/new-cars/Mercedes-Benz 300 SEL.obj',
-      scale: 0.86,
-      centerX: 0,
-      minY: -0.913,
-      centerZ: -0.1205,
-      boxUvPaint: true,
-      wheelObjects: [
-        'Front-Left_Wheel_Cube.007',
-        'Front-Right_Wheel_Cube.006',
-        'Rear-Left_Wheel_Cube.005',
-        'Rear-Right_Wheel_Cube.004',
-      ],
-      mapFaceBucket: (_obj, mtl, avgX, _avgY, avgZ, isWheel) => {
-        if (isWheel) {
-          if (mtl === 'Wheel_Disk') return 'wheelBrake';
-          if (mtl === 'Rim_0' || mtl === 'Rim_1') return 'rim';
-          return 'tire';
-        }
-        if (mtl === 'Body_Paint' || mtl === 'Kapo') return 'paint';
-        if (mtl === 'Glass_Window') return 'glass';
-        if (mtl === 'Chroome' || mtl === 'Mirror.001') return 'chrome';
-        if (mtl === 'Plate') return 'darkTrim';
-        if (mtl === 'Lights.001' || mtl === 'Interior_Lights') {
-          if (avgZ >= -0.1205) return 'headlight';
-          if (Math.abs(avgX) < 0.34) return 'darkTrim';
-          return avgX >= 0 ? 'taillightL' : 'taillightR';
-        }
-        if (
-          mtl === 'Interior_1' ||
-          mtl === 'Interior_2' ||
-          mtl === 'Interior_3' ||
-          mtl === 'Interior_4' ||
-          mtl === 'Interior_Paint' ||
-          mtl === 'Dashboard_0'
-        ) {
-          return 'leather';
-        }
-        return 'darkTrim';
-      },
-    });
-    benz300 = createHighPolyCar(parsed, {
-      paintColor: 0x9aa6b0, // Astral Silver Metallic
-      paintRoughness: 0.18,
-      paintMetalness: 0.78,
-      leatherColor: 0x4f2c19,
-      glassColor: 0x0a1218,
-      glassOpacity: 0.56,
-      hoodBounds: { minZ: 0.52, maxY: 1.05, minY: 0.68, maxAbsX: 0.94, minNormalY: 0.15 },
-      shared,
-    });
-  }
+  // Brabus 6x6 procedural portal wheels
+  const S = 0.87;
+  const CZ = -0.02;
+  const wheelRadius = 0.460;
+  const frontZ = (2.3835 - CZ) * S;
+  const midZ = (-1.2530 - CZ) * S;
+  const rearZ = (-2.4400 - CZ) * S;
+  const brabusWheels = brabusBuf
+    ? buildBrabus6x6WheelSet([
+        { name: 'FL', pivot: [0.932, wheelRadius, frontZ], sideSign: 1, steerable: true, outerRadius: wheelRadius, width: 0.30, rimRadius: 0.238, caliperAngleRad: Math.PI * 0.82 },
+        { name: 'FR', pivot: [-0.932, wheelRadius, frontZ], sideSign: -1, steerable: true, outerRadius: wheelRadius, width: 0.30, rimRadius: 0.238, caliperAngleRad: Math.PI * 0.82 },
+        { name: 'ML', pivot: [0.942, wheelRadius, midZ], sideSign: 1, steerable: false, outerRadius: wheelRadius, width: 0.30, rimRadius: 0.238, caliperAngleRad: Math.PI * 0.18 },
+        { name: 'MR', pivot: [-0.942, wheelRadius, midZ], sideSign: -1, steerable: false, outerRadius: wheelRadius, width: 0.30, rimRadius: 0.238, caliperAngleRad: Math.PI * 0.18 },
+        { name: 'RL', pivot: [0.942, wheelRadius, rearZ], sideSign: 1, steerable: false, outerRadius: wheelRadius, width: 0.30, rimRadius: 0.238, caliperAngleRad: Math.PI * 0.18 },
+        { name: 'RR', pivot: [-0.942, wheelRadius, rearZ], sideSign: -1, steerable: false, outerRadius: wheelRadius, width: 0.30, rimRadius: 0.238, caliperAngleRad: Math.PI * 0.18 },
+      ]).wheels
+    : undefined;
 
-  // 2) Car 3: Mercedes-Benz 560 SEL (W126 S-Class Flagship)
-  let benz560: HighPolyCarAssets | null = null;
-  if (benz560Text) {
-    const parsed = parseHighPolyObj(benz560Text, {
-      url: '/new-cars/Mercedes Benz 560 SEL.obj',
-      scale: 0.84,
-      centerX: 0,
-      minY: -0.002,
-      centerZ: -0.0335,
-      boxUvPaint: true,
-      wheelObjects: ['FL_chrome.009', 'FR_chrome.004', 'BL_chrome.001', 'BR_chrome.003'],
-      mapFaceBucket: (obj, mtl, avgX, _avgY, avgZ, isWheel) => {
-        if (isWheel) {
-          return mtl === 'Rim' ? 'rim' : 'tire';
-        }
-        if (mtl === 'primary' || mtl === 'primary_2') return 'paint';
-        if (mtl === 'secondary') return 'secondary';
-        if (mtl === 'Glass' || mtl === 'Mirror') return 'glass';
-        if (mtl === 'chassis.0' || (obj === 'Exhaust_exhaust_ok' && mtl === 'Rim')) {
-          return 'chrome';
-        }
-        if (mtl === 'Plate.001' || mtl === 'Object267.3') return 'darkTrim';
-        if (mtl === 'Lights' || mtl === 'Lights_Body') {
-          if (avgZ >= -0.0335) return 'headlight';
-          if (Math.abs(avgX) < 0.34) return 'darkTrim';
-          return avgX >= 0 ? 'taillightL' : 'taillightR';
-        }
-        if (
-          mtl === 'chassis.7' ||
-          mtl === 'chassis.8' ||
-          mtl === 'chassis.9' ||
-          mtl === 'chassis.10' ||
-          mtl === 'chassis.12' ||
-          mtl === 'chassis.13' ||
-          mtl === 'chassis.21'
-        ) {
-          return 'leather';
-        }
-        return 'darkTrim';
-      },
-    });
-    benz560 = createHighPolyCar(parsed, {
-      paintColor: 0x164234, // Malachite Emerald Pearl Metallic
-      paintRoughness: 0.18,
-      paintMetalness: 0.74,
-      secondaryColor: 0x3b4548,
-      secondaryRoughness: 0.3,
-      secondaryMetalness: 0.58,
-      leatherColor: 0x2a221e,
-      glassColor: 0x091116,
-      glassOpacity: 0.58,
-      hoodBounds: { minZ: 0.50, maxY: 1.02, minY: 0.65, maxAbsX: 0.94, minNormalY: 0.12 },
-      shared,
-    });
-  }
-
-  // 3) Car 4: Shelby Mustang GT (removes red brake discs poking out behind wheels!)
-  let mustang: HighPolyCarAssets | null = null;
-  if (mustangText) {
-    const parsed = parseHighPolyObj(mustangText, {
-      url: '/new-cars/c-4/Mustang.obj',
-      scale: 1.0,
-      centerX: 0,
-      minY: 0,
-      centerZ: 0,
-      boxUvPaint: true,
-      wheelObjects: ['FL', 'FR', 'RL', 'RR'],
-      mapFaceBucket: (_obj, mtl, avgX, _avgY, _avgZ, isWheel) => {
-        if (isWheel) {
-          return mtl === 'Rim' ? 'rim' : 'tire';
-        }
-        switch (mtl) {
-          case 'Body_Paint':
-            return 'paint';
-          case 'Glass':
-            return 'glass';
-          case 'Chrome':
-            return 'chrome';
-          case 'Headlight':
-            return 'headlight';
-          case 'SignalLight':
-            return avgX >= 0 ? 'signalLightL' : 'signalLightR';
-          case 'Taillight':
-            if (Math.abs(avgX) < 0.34) return 'darkTrim';
-            return avgX >= 0 ? 'taillightL' : 'taillightR';
-          case 'Brake':
-            // Removed: red brake disc was poking out behind the Mustang's wheels
-            return 'skip';
-          default:
-            return 'darkTrim';
-        }
-      },
-    });
-    mustang = createHighPolyCar(parsed, {
-      paintColor: 0xc8121b, // Metallic Candy Race Red
-      paintRoughness: 0.16,
-      paintMetalness: 0.72,
-      paintClearcoat: 1.0,
-      glassColor: 0x05070a,
-      glassOpacity: 0.62,
-      rimColor: 0x353b44,
-      hoodBounds: { minZ: 0.54, maxY: 1.06, minY: 0.62, maxAbsX: 0.90, minNormalY: 0.06 },
-      underHoodBaffle: { halfW: 0.54, zMin: 0.72, zMax: 1.84, yBack: 0.86, yFront: 0.79 },
-      shared,
-    });
-  }
-
-  // 4) Car 5: Jeep Compass 2021 — Rich Metallic Emerald Green + Black Transparent Tinted Windows
-  let jeep: HighPolyCarAssets | null = null;
-  if (jeepText) {
-    const parsed = parseHighPolyObj(jeepText, {
-      url: '/new-cars/c-5/Jeep_Compass_2021.obj',
-      scale: 1.0,
-      centerX: 0,
-      minY: 0,
-      centerZ: 0,
-      boxUvPaint: true,
-      wheelObjects: ['FL', 'FR', 'RL', 'RR'],
-      smoothAutoNormals: true,
-      mapFaceBucket: (_obj, mtl, avgX, avgY, avgZ, isWheel) => {
-        if (isWheel) {
-          return mtl === 'Rim' ? 'rim' : 'tire';
-        }
-        // Strip the floating rearview mirror & stalk obstructing the windshield view
-        if (
-          mtl === 'Body_Paint' &&
-          Math.abs(avgX) < 0.15 &&
-          avgY > 1.35 &&
-          avgY < 1.5 &&
-          avgZ > 0.34 &&
-          avgZ < 0.58
-        ) {
-          return 'skip';
-        }
-        switch (mtl) {
-          case 'Body_Paint':
-            return 'paint';
-          case 'Glass':
-            return 'glass';
-          case 'Chrome':
-            return 'chrome';
-          case 'Headlight':
-            return 'headlight';
-          case 'Taillight':
-            if (Math.abs(avgX) < 0.34) return 'darkTrim';
-            return avgX >= 0 ? 'taillightL' : 'taillightR';
-          case 'Brake':
-            return 'brake';
-          default:
-            return 'darkTrim';
-        }
-      },
-    });
-    jeep = createHighPolyCar(parsed, {
-      paintColor: 0x166438, // Rich Glossy Metallic Emerald Green
-      paintRoughness: 0.16,
-      paintMetalness: 0.72,
-      paintClearcoat: 1.0,
-      glassColor: 0x04070c, // Deep black transparent tinted windows
-      glassOpacity: 0.56,
-      rimColor: 0xcad2dc,
-      brakeColor: 0x6c737d,
-      hoodBounds: { minZ: 0.30, maxY: 1.32, minY: 0.80, maxAbsX: 0.98, minNormalY: 0.12 },
-      shared,
-    });
-  }
-
-  // 5) Car 6: Shelby Cobra 427 — Royal Blue Metallic + Twin White Stripes on Hood/Body/Trunk, Solid Royal Blue Doors
-  let cobra: HighPolyCarAssets | null = null;
-  if (cobraText) {
-    const parsed = parseHighPolyObj(cobraText, {
-      url: '/new-cars/c-6/Cobra.obj',
-      scale: 1.0,
-      centerX: 0,
-      minY: 0,
-      centerZ: 0,
-      wheelObjects: ['FL', 'FR', 'RL', 'RR'],
-      smoothAutoNormals: true,
-      cobraTopUvHalfSpanX: 0.99,
-      mapFaceBucket: (_obj, mtl, avgX, avgY, avgZ, isWheel) => {
-        if (isWheel) {
-          if (mtl === 'Chrome') return 'wheelChrome';
-          if (mtl === 'Rim') return 'rim';
-          return 'tire';
-        }
-
-        // Remove cream/light-reflecting wind-wing slabs attached to the sides of the windshield glass
-        if (
-          mtl === 'Chrome' &&
-          Math.abs(avgX) > 0.56 &&
-          avgY > 0.76 &&
-          avgZ > -0.38 &&
-          avgZ < -0.05
-        ) {
-          return 'skip';
-        }
-        // Remove the protruding tan/cream steering wheel / hub object beside the windshield glass
-        if (mtl === 'Leather' && avgX > 0.18 && avgY > 0.56 && avgZ > -0.21) {
-          return 'skip';
-        }
-
-        // Reclassify Cobra's missing-texture black DarkTrim exterior body panels to royal blue Body_Paint:
-        if (mtl === 'DarkTrim') {
-          // 1. Front hood / bonnet (receives matching royal blue + twin white stripes!)
-          if (avgZ > 0.26 && avgZ < 1.58 && Math.abs(avgX) < 0.59 && avgY > 0.58) {
-            return 'paint';
-          }
-          // 2. Outer door panels (outside stripe band -> pure solid royal blue!)
-          if (Math.abs(avgX) > 0.65 && avgZ > -0.8 && avgZ < 0.32 && avgY > 0.22 && avgY < 0.85) {
-            return 'paint';
-          }
-          // 3. Rear trunk lid / deck (matching royal blue + twin white stripes!)
-          if (avgZ < -1.4 && avgZ > -2.01 && Math.abs(avgX) < 0.39 && avgY > 0.32 && avgY < 0.8) {
-            return 'paint';
-          }
-        }
-
-        switch (mtl) {
-          case 'Body_Paint':
-            return 'paint';
-          case 'Glass':
-            return 'glass';
-          case 'Chrome':
-            return 'chrome';
-          case 'Headlight':
-            return 'headlight';
-          case 'SignalLight':
-            return avgX >= 0 ? 'signalLightL' : 'signalLightR';
-          case 'Taillight':
-            if (Math.abs(avgX) < 0.34) return 'darkTrim';
-            return avgX >= 0 ? 'taillightL' : 'taillightR';
-          case 'Brake':
-            return 'brake';
-          case 'Leather':
-            return 'leather';
-          default:
-            return 'darkTrim';
-        }
-      },
-    });
-    cobra = createHighPolyCar(parsed, {
-      paintColor: 0xffffff,
-      paintMap: cobraPaintTex,
-      paintMask: cobraReflectMaskTex,
-      paintMode: 3, // Locks twin Wimbledon white racing stripes while Royal Blue body changes color
-      paintRoughness: 0.13,
-      paintMetalness: 0.78,
-      paintClearcoat: 1.0,
-      leatherColor: 0x3b2214, // Rich dark saddle leather (never washed-out cream)
-      glassColor: 0x0c1822,
-      glassOpacity: 0.42,
-      rimColor: 0xd8dee6,
-      hoodBounds: { minZ: 0.25, maxY: 0.99, minY: 0.50, maxAbsX: 0.96, minNormalY: 0.06 },
-      shared,
-    });
-  }
-
-  // 6) Car 7: Audi R8 V10 — Suzuka Metallic Silver + Exposed Carbon Sideblades + Clear Optical Lenses + Red Calipers
-  let audiR8: HighPolyCarAssets | null = null;
-  if (r8Text) {
-    const parsed = parseHighPolyObj(r8Text, {
-      url: '/new-cars/c-3/r8.obj',
-      scale: 0.00102,
-      centerX: 0,
-      minY: 0,
-      centerZ: 0,
-      boxUvPaint: true,
-      wheelObjects: [],
-      spatialWheels: {
-        corners: [
-          { name: 'FL', xMin: 580, xMax: 1020, zMin: 800, zMax: 1620, steerable: true },
-          { name: 'FR', xMin: -1020, xMax: -580, zMin: 800, zMax: 1620, steerable: true },
-          { name: 'RL', xMin: 580, xMax: 1020, zMin: -1820, zMax: -1020, steerable: false },
-          { name: 'RR', xMin: -1020, xMax: -580, zMin: -1820, zMax: -1020, steerable: false },
-        ],
-        isCenterRef: (obj) => obj === 'tyre' || obj === 'rims 1',
-        mapWheelFace: (obj, _mtl, _avgX, avgY, avgZ, center) => {
-          if (obj === 'tyre') return 'tire';
-          if (obj === 'rims 1') return 'rim';
-          const rDist = Math.hypot(avgY - center[1], avgZ - center[2]);
-          if (rDist > 212) return null; // Keep stationary fender liners on body!
-          if (obj === 'metal 1') return 'caliper'; // Red performance brake calipers (non-spinning)
-          if (obj === 'metal 2' || obj === 'chrome') return 'wheelBrake'; // Ventilated rotors, hats & lug hubs
-          if (obj === 'Aluminium 1' || obj === 'Aluminum 2') return 'rim';
-          return null;
-        },
-      },
-      mapFaceBucket: (obj, mtl, avgX, _avgY, avgZ, _isWheel) => {
-        switch (obj) {
-          case 'body color':
-            return 'paint';
-          case 'black matt':
-            return 'carbon'; // Carbon fiber sideblades, front splitter & rear diffuser
-          case 'black gloss':
-          case 'trim':
-            return 'glossBlack';
-          case 'glass window':
-            return 'glass';
-          case 'glass lamp':
-            return 'clearGlass';
-          case 'glass projector':
-          case 'light':
-            return 'headlight';
-          case 'tail light red 1':
-            if (avgZ > -1000 || Math.abs(avgX) < 340) return 'brakeLamp';
-            return avgX >= 0 ? 'taillightL' : 'taillightR';
-          case 'tail light red 3':
-            if (mtl.includes('Carbon Fiber')) return 'glossBlack';
-            if (Math.abs(avgX) < 340) return 'brakeLamp';
-            return avgX >= 0 ? 'taillightL' : 'taillightR';
-          case 'tail light red 2':
-            return 'glossBlack';
-          case 'logo red':
-            return 'brakeLamp';
-          case 'chrome':
-          case 'Aluminium 1':
-          case 'Aluminum 2':
-            return 'chrome';
-          case 'interior 2':
-            return 'leather';
-          case 'interior 1':
-          case 'interior roof':
-          case 'grille':
-          case 'metal 1':
-          case 'metal 2':
-          default:
-            return 'darkTrim';
-        }
-      },
-    });
-    audiR8 = createHighPolyCar(parsed, {
-      paintColor: 0xc8ced8, // Suzuka Metallic Silver
-      paintRoughness: 0.14,
-      paintMetalness: 0.80,
-      paintClearcoat: 1.0,
-      glassColor: 0x05080d,
-      glassOpacity: 0.56,
-      rimColor: 0x7c8490, // Titanium Forged R8 10-spoke Y-rims
-      brakeColor: 0x8a919b,
-      caliperColor: 0xc8121b,
-      leatherColor: 0x73523a,
-      groundLightFrontZ: 2.15,
-      groundLightRearZ: -2.15,
-      groundLightWidthScale: 0.98,
-      hoodBounds: { minZ: 0.78, maxY: 0.86, minY: 0.52, maxAbsX: 0.88, minNormalY: 0.14 },
-      underHoodBaffle: { halfW: 0.68, zMin: 0.68, zMax: 1.95, yBack: 0.76, yFront: 0.64 },
-      shared,
-    });
-  }
-
-  // 7) Car 8: Brabus G63 6x6 — Obsidian Metallic + Carbon Flares/Scoop + Procedural 6x6 Portal Wheels + Roof LED Bar
-  let brabus6x6: HighPolyCarAssets | null = null;
-  if (brabusText) {
-    const S = 0.87;
-    const CZ = -0.02;
-    const wheelRadius = 0.460;
-    const frontZ = (2.3835 - CZ) * S;
-    const midZ = (-1.2530 - CZ) * S;
-    const rearZ = (-2.4400 - CZ) * S;
-    const procedural6x6 = buildBrabus6x6WheelSet([
-      { name: 'FL', pivot: [0.932, wheelRadius, frontZ], sideSign: 1, steerable: true, outerRadius: wheelRadius, width: 0.30, rimRadius: 0.238, caliperAngleRad: Math.PI * 0.82 },
-      { name: 'FR', pivot: [-0.932, wheelRadius, frontZ], sideSign: -1, steerable: true, outerRadius: wheelRadius, width: 0.30, rimRadius: 0.238, caliperAngleRad: Math.PI * 0.82 },
-      { name: 'ML', pivot: [0.942, wheelRadius, midZ], sideSign: 1, steerable: false, outerRadius: wheelRadius, width: 0.30, rimRadius: 0.238, caliperAngleRad: Math.PI * 0.18 },
-      { name: 'MR', pivot: [-0.942, wheelRadius, midZ], sideSign: -1, steerable: false, outerRadius: wheelRadius, width: 0.30, rimRadius: 0.238, caliperAngleRad: Math.PI * 0.18 },
-      { name: 'RL', pivot: [0.942, wheelRadius, rearZ], sideSign: 1, steerable: false, outerRadius: wheelRadius, width: 0.30, rimRadius: 0.238, caliperAngleRad: Math.PI * 0.18 },
-      { name: 'RR', pivot: [-0.942, wheelRadius, rearZ], sideSign: -1, steerable: false, outerRadius: wheelRadius, width: 0.30, rimRadius: 0.238, caliperAngleRad: Math.PI * 0.18 },
+  const [benz300Parsed, benz560Parsed, mustangParsed, jeepParsed, cobraParsed, r8Parsed, brabusParsed] =
+    await Promise.all([
+      benz300Buf ? parseCarGlb(benz300Buf) : Promise.resolve(null),
+      benz560Buf ? parseCarGlb(benz560Buf) : Promise.resolve(null),
+      mustangBuf ? parseCarGlb(mustangBuf) : Promise.resolve(null),
+      jeepBuf ? parseCarGlb(jeepBuf) : Promise.resolve(null),
+      cobraBuf ? parseCarGlb(cobraBuf) : Promise.resolve(null),
+      r8Buf ? parseCarGlb(r8Buf) : Promise.resolve(null),
+      brabusBuf ? parseCarGlb(brabusBuf, brabusWheels) : Promise.resolve(null),
     ]);
 
-    const parsed = parseHighPolyObj(brabusText, {
-      url: '/new-cars/c-7/brabus g63 6x62.obj',
-      scale: S,
-      centerX: 0,
-      minY: 0,
-      centerZ: CZ,
-      boxUvPaint: true,
-      wheelObjects: [],
-      proceduralWheels: procedural6x6.wheels,
-      mapFaceBucket: (obj, mtl, avgX, _avgY, _avgZ, _isWheel) => {
-        if (mtl === 'Material.010') return 'glass';
+  // 1) Car 2: Mercedes-Benz 300 SEL (1972 W109 Classic Sedan)
+  const benz300: HighPolyCarAssets | null = benz300Parsed
+    ? createHighPolyCar(benz300Parsed, {
+        paintColor: 0x9aa6b0, // Astral Silver Metallic
+        paintRoughness: 0.18,
+        paintMetalness: 0.78,
+        leatherColor: 0x4f2c19,
+        glassColor: 0x0a1218,
+        glassOpacity: 0.56,
+        hoodBounds: { minZ: 0.52, maxY: 1.05, minY: 0.68, maxAbsX: 0.94, minNormalY: 0.15 },
+        ledSpec: {
+          headFrontZ: 2.34, headSpanX: 0.72, headCenterY: 0.70, headHalfH: 0.14,
+          tailMinX: 0.51, tailMaxX: 0.84, tailMinY: 0.61, tailMaxY: 0.69,
+          hasFrontSignals: false, sequentialTurn: false, classicRound: true, ledPitch: 52,
+        },
+        shared,
+      })
+    : null;
 
-        if (obj === 'front_fender.001_Plane.005') {
-          if (mtl === 'Material.001' || mtl === 'Material.002' || mtl === 'Material.004') return 'headlight';
-          if (mtl === 'Material.003') return 'glossBlack';
-          return 'carbon';
-        }
+  // 2) Car 3: Mercedes-Benz 560 SEL (W126 S-Class Flagship)
+  const benz560: HighPolyCarAssets | null = benz560Parsed
+    ? createHighPolyCar(benz560Parsed, {
+        paintColor: 0x164234, // Malachite Emerald Pearl Metallic
+        paintRoughness: 0.18,
+        paintMetalness: 0.74,
+        secondaryColor: 0x3b4548,
+        secondaryRoughness: 0.3,
+        secondaryMetalness: 0.58,
+        leatherColor: 0x2a221e,
+        glassColor: 0x091116,
+        glassOpacity: 0.58,
+        hoodBounds: { minZ: 0.50, maxY: 1.02, minY: 0.65, maxAbsX: 0.94, minNormalY: 0.12 },
+        ledSpec: {
+          headFrontZ: 2.24, headSpanX: 0.62, headCenterY: 0.63, headHalfH: 0.09,
+          tailMinX: 0.34, tailMaxX: 0.76, tailMinY: 0.61, tailMaxY: 0.75,
+          hasFrontSignals: false, sequentialTurn: false, classicRound: false, ledPitch: 56,
+        },
+        shared,
+      })
+    : null;
 
-        if (obj === 'front_shell_Plane') {
-          if (mtl === 'Material') return 'paint';
-          if (mtl === 'Material.002' || mtl === 'Material.004' || mtl === 'Material.022') return 'headlight';
-          if (mtl === 'Material.001' || mtl === 'Material.003' || mtl === 'Material.007') return 'glossBlack';
-          return 'darkTrim';
-        }
+  // 3) Car 4: Shelby Mustang GT
+  const mustang: HighPolyCarAssets | null = mustangParsed
+    ? createHighPolyCar(mustangParsed, {
+        paintColor: 0xc8121b, // Metallic Candy Race Red
+        paintRoughness: 0.16,
+        paintMetalness: 0.72,
+        paintClearcoat: 1.0,
+        glassColor: 0x05070a,
+        glassOpacity: 0.62,
+        rimColor: 0x353b44,
+        hoodBounds: { minZ: 0.54, maxY: 1.06, minY: 0.62, maxAbsX: 0.90, minNormalY: 0.06 },
+        underHoodBaffle: { halfW: 0.54, zMin: 0.72, zMax: 1.84, yBack: 0.86, yFront: 0.79 },
+        ledSpec: {
+          headFrontZ: 2.12, headSpanX: 0.62, headCenterY: 0.56, headHalfH: 0.14,
+          tailMinX: 0.44, tailMaxX: 0.84, tailMinY: 0.51, tailMaxY: 0.78,
+          hasFrontSignals: true, sequentialTurn: true, classicRound: false, ledPitch: 58,
+        },
+        shared,
+      })
+    : null;
 
-        if (obj === 'Roof_Plane.011') {
-          if (mtl === 'Material') return 'paint';
-          if (mtl === 'Material.002' || mtl === 'Material.004') return avgX >= 0 ? 'signalLightL' : 'signalLightR';
-          if (mtl === 'Material.001') return 'chrome';
-          if (mtl === 'Material.005') return 'carbon';
-          return 'darkTrim';
-        }
+  // 4) Car 5: Jeep Compass 2021
+  const jeep: HighPolyCarAssets | null = jeepParsed
+    ? createHighPolyCar(jeepParsed, {
+        paintColor: 0x166438, // Rich Glossy Metallic Emerald Green
+        paintRoughness: 0.16,
+        paintMetalness: 0.72,
+        paintClearcoat: 1.0,
+        glassColor: 0x04070c, // Deep black transparent tinted windows
+        glassOpacity: 0.56,
+        rimColor: 0xcad2dc,
+        brakeColor: 0x6c737d,
+        hoodBounds: { minZ: 0.30, maxY: 1.32, minY: 0.80, maxAbsX: 0.98, minNormalY: 0.12 },
+        ledSpec: {
+          headFrontZ: 2.08, headSpanX: 0.64, headCenterY: 0.82, headHalfH: 0.14,
+          tailMinX: 0.39, tailMaxX: 0.81, tailMinY: 0.95, tailMaxY: 1.48,
+          hasFrontSignals: false, sequentialTurn: true, classicRound: false, ledPitch: 56,
+        },
+        shared,
+      })
+    : null;
 
-        if (obj === 'SMirrors_Plane.030') {
-          if (mtl === 'Material') return 'paint';
-          if (mtl === 'Material.002') return avgX >= 0 ? 'signalLightL' : 'signalLightR';
-          if (mtl === 'Material.001') return 'glass';
-          return 'carbon';
-        }
+  // 5) Car 6: Shelby Cobra 427
+  const cobra: HighPolyCarAssets | null = cobraParsed
+    ? createHighPolyCar(cobraParsed, {
+        paintColor: 0xffffff,
+        paintMap: cobraPaintTex,
+        paintMask: cobraReflectMaskTex,
+        paintMode: 3, // Locks twin Wimbledon white racing stripes while Royal Blue body changes color
+        paintRoughness: 0.13,
+        paintMetalness: 0.78,
+        paintClearcoat: 1.0,
+        leatherColor: 0x3b2214,
+        glassColor: 0x0c1822,
+        glassOpacity: 0.42,
+        rimColor: 0xd8dee6,
+        hoodBounds: { minZ: 0.25, maxY: 0.99, minY: 0.50, maxAbsX: 0.96, minNormalY: 0.06 },
+        ledSpec: {
+          headFrontZ: 1.93, headSpanX: 0.58, headCenterY: 0.49, headHalfH: 0.10,
+          tailMinX: 0.64, tailMaxX: 0.70, tailMinY: 0.43, tailMaxY: 0.57,
+          hasFrontSignals: true, sequentialTurn: false, classicRound: true, ledPitch: 54,
+        },
+        shared,
+      })
+    : null;
 
-        if (obj === 'RLights_Plane.027') {
-          if (mtl === 'Material.003') return 'glossBlack';
-          if (mtl === 'Material.002') return avgX >= 0 ? 'signalLightL' : 'signalLightR';
-          if (mtl === 'Material.015') return 'chrome';
-          return avgX >= 0 ? 'taillightL' : 'taillightR';
-        }
+  // 6) Car 7: Audi R8 V10
+  const audiR8: HighPolyCarAssets | null = r8Parsed
+    ? createHighPolyCar(r8Parsed, {
+        paintColor: 0xc8ced8, // Suzuka Metallic Silver
+        paintRoughness: 0.14,
+        paintMetalness: 0.80,
+        paintClearcoat: 1.0,
+        glassColor: 0x05080d,
+        glassOpacity: 0.56,
+        rimColor: 0x7c8490,
+        brakeColor: 0x8a919b,
+        caliperColor: 0xc8121b,
+        leatherColor: 0x73523a,
+        groundLightFrontZ: 2.15,
+        groundLightRearZ: -2.15,
+        groundLightWidthScale: 0.98,
+        hoodBounds: { minZ: 0.78, maxY: 0.86, minY: 0.52, maxAbsX: 0.88, minNormalY: 0.14 },
+        underHoodBaffle: { halfW: 0.68, zMin: 0.68, zMax: 1.95, yBack: 0.76, yFront: 0.64 },
+        ledSpec: {
+          headFrontZ: 2.05, headSpanX: 0.64, headCenterY: 0.55, headHalfH: 0.06,
+          tailMinX: 0.37, tailMaxX: 0.83, tailMinY: 0.66, tailMaxY: 0.74,
+          hasFrontSignals: false, sequentialTurn: true, brakeLampMaxZ: -1.78, classicRound: false, ledPitch: 66,
+        },
+        shared,
+      })
+    : null;
 
-        if (obj === 'RBumper_Plane.008') {
-          if (mtl === 'Material') return 'paint';
-          if (mtl === 'Material.002' || mtl === 'Material.014') return 'brakeLamp';
-          if (mtl === 'Material.001') return 'chrome';
-          return 'darkTrim';
-        }
-
-        if (
-          obj === 'Brabus_Logo_Plane.019' ||
-          obj === 'BLogo2_Plane.023' ||
-          obj === 'RLogo_Plane.044' ||
-          obj === 'Silancers_Circle.001' ||
-          obj === 'FBPlate_Plane.022' ||
-          obj === 'FNet_Plane.017' ||
-          obj === 'BezierCurve'
-        ) {
-          if (mtl === 'Material.001' || mtl === 'Material.011' || obj === 'BezierCurve' || obj === 'FBPlate_Plane.022' || obj === 'FNet_Plane.017' || obj === 'RLogo_Plane.044') {
-            return 'chrome';
-          }
-          return 'glossBlack';
-        }
-
-        if (obj === 'CSprings_Circle.003') return 'brake'; // Metallic springs; anodized gloss comes from caliper/brake
-        if (obj === 'front_fender_Plane.004' && mtl === 'Material.006') return 'chrome';
-        if (obj === 'FBNet_Plane.043') return 'glossBlack';
-        if (obj === 'Axels_Cylinder.001' || obj === 'VFloor_Plane.020') return 'darkTrim';
-
-        if (mtl === 'Material') return 'paint';
-        if (mtl === 'Material.005') return 'carbon';
-        if (mtl === 'Material.001' || mtl === 'Material.011') return 'chrome';
-        if (mtl === 'Material.007' || mtl === 'Material.003') return 'glossBlack';
-        return 'darkTrim';
-      },
-    });
-    brabus6x6 = createHighPolyCar(parsed, {
-      paintColor: 0x14161a, // Brabus Obsidian Metallic Black
-      paintRoughness: 0.14,
-      paintMetalness: 0.78,
-      paintClearcoat: 1.0,
-      glassColor: 0x04070c,
-      glassOpacity: 0.58,
-      rimColor: 0x262a30, // Forged Satin Black Brabus Monoblock-Y Spokes
-      brakeColor: 0x8c929a,
-      caliperColor: 0xd0161f,
-      groundLightFrontZ: 2.80,
-      groundLightRearZ: -2.90,
-      groundLightWidthScale: 1.08,
-      hoodBounds: { minZ: 1.38, maxY: 1.62, minY: 1.25, maxAbsX: 0.90, minNormalY: 0.14 },
-      underHoodBaffle: { halfW: 0.72, zMin: 1.20, zMax: 2.55, yBack: 1.44, yFront: 1.38 },
-      shared,
-    });
-  }
+  // 7) Car 8: Brabus G63 6x6 (optimized front/hood diamond-mesh grilles + procedural 6x6 portal wheels)
+  const brabus6x6: HighPolyCarAssets | null = brabusParsed
+    ? createHighPolyCar(brabusParsed, {
+        paintColor: 0x14161a, // Brabus Obsidian Metallic Black
+        paintRoughness: 0.14,
+        paintMetalness: 0.78,
+        paintClearcoat: 1.0,
+        glassColor: 0x04070c,
+        glassOpacity: 0.58,
+        rimColor: 0x262a30,
+        brakeColor: 0x8c929a,
+        caliperColor: 0xd0161f,
+        groundLightFrontZ: 2.80,
+        groundLightRearZ: -2.90,
+        groundLightWidthScale: 1.08,
+        hoodBounds: { minZ: 1.38, maxY: 1.62, minY: 1.25, maxAbsX: 0.90, minNormalY: 0.14 },
+        underHoodBaffle: { halfW: 0.72, zMin: 1.20, zMax: 2.55, yBack: 1.44, yFront: 1.38 },
+        ledSpec: {
+          headFrontZ: 2.81, headSpanX: 0.58, headCenterY: 1.18, headHalfH: 0.16,
+          tailMinX: 0.52, tailMaxX: 0.80, tailMinY: 0.93, tailMaxY: 1.05,
+          hasFrontSignals: true, sequentialTurn: true, hasRoofBar: true, brakeLampMaxZ: -2.75, classicRound: false, ledPitch: 60,
+        },
+        shared,
+      })
+    : null;
 
   const cars: (HighPolyCarAssets | null)[] = [benz300, benz560, mustang, jeep, cobra, audiR8, brabus6x6];
   const firstCar = cars.find((c): c is HighPolyCarAssets => c !== null);
